@@ -62,21 +62,28 @@ for (let index = 0; index < 10; index += 1) {
 }
 descriptor[offset] = 0xc0; // End Collection
 
-/** A single active contact in a touchscreen report. */
+/**
+ * A touchscreen slot.
+ *
+ * The array index is the slot index and the contact identifier. A slot with
+ * `down = false` is lifted but still reported with `tip = 0` until the report
+ * has been serialized.
+ */
 export interface HidTouchScreenFinger {
-    /** Report slot; values ten and above mark contacts waiting to be reported. */
-    slot: number;
+    /** Whether the contact is currently touching. */
+    down: boolean;
     /** Horizontal coordinate in the descriptor's range. */
     x: number;
     /** Vertical coordinate in the descriptor's range. */
     y: number;
 }
 
-/** Active contacts used to produce a touchscreen input report. */
-export interface HidTouchScreenState {
-    /** Active contact identifiers and their current slots and coordinates. */
-    fingers: ReadonlyMap<number | string, HidTouchScreenFinger>;
-}
+/**
+ * Slot-indexed touchscreen state used to produce a touchscreen input report.
+ *
+ * `undefined` marks a free slot.
+ */
+export type HidTouchScreenState = readonly (HidTouchScreenFinger | undefined)[];
 
 /**
  * Platform-independent state and reports for a ten-point HID touchscreen.
@@ -111,13 +118,16 @@ export class HidTouchScreen {
      * @param state The touchscreen state to serialize.
      * @param report The destination buffer.
      * @param prevReport The previous report used to classify update priority.
-     * @returns `true` when contact count, slot, or tip state changed; coordinate-only changes are lower priority.
+     * @returns `true` when contact count, contact identifier, or tip state changed; coordinate-only changes are lower priority.
      */
     static writeInputReport(
         state: Readonly<HidTouchScreenState>,
         report: Uint8Array,
         prevReport: Uint8Array,
     ): boolean {
+        if (state.length > HidTouchScreen.CONTACT_COUNT) {
+            throw new RangeError("Touchscreen state has too many slots");
+        }
         if (report.byteLength < HidTouchScreen.REPORT_SIZE) {
             throw new RangeError("Touchscreen report buffer is too small");
         }
@@ -127,37 +137,34 @@ export class HidTouchScreen {
             );
         }
         report.fill(0, 0, HidTouchScreen.REPORT_SIZE);
-        const usedSlots = new Set<number>();
         let reportCount = 0;
-        for (const finger of state.fingers.values()) {
-            if (
-                !Number.isInteger(finger.slot) ||
-                finger.slot < 0 ||
-                usedSlots.has(finger.slot)
-            ) {
-                throw new RangeError("Invalid touchscreen contact slot");
-            }
-            usedSlots.add(finger.slot);
-            if (finger.slot >= HidTouchScreen.CONTACT_COUNT) {
+        let offset = 1;
+        for (
+            let slot = 0;
+            slot < state.length && slot < HidTouchScreen.CONTACT_COUNT;
+            slot += 1
+        ) {
+            const finger = state[slot];
+            if (!finger) {
                 continue;
             }
 
-            const offset = 1 + finger.slot * 6;
-            report[offset] = finger.slot;
-            report[offset + 1] = 1;
+            report[offset] = slot;
+            report[offset + 1] = finger.down ? 1 : 0;
             const x = HidTouchScreen.#normalizeCoordinate(finger.x);
             const y = HidTouchScreen.#normalizeCoordinate(finger.y);
             report[offset + 2] = x & 0xff;
             report[offset + 3] = (x >> 8) & 0xff;
             report[offset + 4] = y & 0xff;
             report[offset + 5] = (y >> 8) & 0xff;
+            offset += 6;
             reportCount += 1;
         }
 
         report[0] = reportCount;
         let priority = report[0] !== prevReport[0];
-        for (let slot = 0; slot < HidTouchScreen.CONTACT_COUNT; slot += 1) {
-            const offset = 1 + slot * 6;
+        for (let record = 0; record < reportCount; record += 1) {
+            const offset = 1 + record * 6;
             if (
                 report[offset] !== prevReport[offset] ||
                 report[offset + 1] !== prevReport[offset + 1]
@@ -190,93 +197,189 @@ export class HidTouchScreen {
         HidTouchScreen.REPORT_SIZE,
     );
 
-    #state = {
-        fingers: new Map<number | string, HidTouchScreenFinger>(),
-    };
+    #slots: (HidTouchScreenFinger | undefined)[] = Array.from(
+        { length: HidTouchScreen.CONTACT_COUNT },
+        () => undefined,
+    );
+    #ids = new Map<unknown, number>();
+    #pending = new Map<unknown, { x: number; y: number }>();
+    #pendingLift = new Set<number>();
 
-    /** Starts a contact or updates its coordinates if it already exists. */
-    down(id: number | string, x: number, y: number) {
-        const finger = this.#state.fingers.get(id);
-        if (finger) {
+    /** Whether contacts are waiting for a slot. */
+    get hasPendingContacts(): boolean {
+        return this.#pending.size !== 0;
+    }
+
+    /**
+     * Starts a contact.
+     *
+     * IDs are tracked even when all ten slots are occupied; those contacts are
+     * reported after a slot is released.
+     *
+     * @throws If the ID is already down or is still being lifted.
+     */
+    down(id: unknown, x: number, y: number): void {
+        const existingSlot = this.#ids.get(id);
+        if (existingSlot !== undefined) {
+            const finger = this.#slots[existingSlot];
+            if (finger?.down) {
+                throw new Error("Touchscreen contact is already down");
+            }
+            // A lifted contact cannot be reused until its tip=0 report has
+            // been serialized.
+            throw new Error("Touchscreen contact is still being lifted");
+        }
+        if (this.#pending.has(id)) {
+            throw new Error("Touchscreen contact is already down");
+        }
+
+        const hidX = HidTouchScreen.#normalizeCoordinate(x);
+        const hidY = HidTouchScreen.#normalizeCoordinate(y);
+        for (let slot = 0; slot < HidTouchScreen.CONTACT_COUNT; slot += 1) {
+            if (
+                this.#slots[slot] === undefined &&
+                !this.#pendingLift.has(slot)
+            ) {
+                this.#slots[slot] = { down: true, x: hidX, y: hidY };
+                this.#ids.set(id, slot);
+                return;
+            }
+        }
+
+        this.#pending.set(id, { x: hidX, y: hidY });
+    }
+
+    /**
+     * Updates the coordinates of an active or pending contact.
+     *
+     * Moves for a lifted contact are ignored; a move never resurrects it.
+     */
+    move(id: unknown, x: number, y: number) {
+        const slot = this.#ids.get(id);
+        if (slot !== undefined) {
+            const finger = this.#slots[slot];
+            if (!finger?.down) {
+                return;
+            }
             finger.x = HidTouchScreen.#normalizeCoordinate(x);
             finger.y = HidTouchScreen.#normalizeCoordinate(y);
             return;
         }
 
-        const usedSlots = new Set(
-            Array.from(this.#state.fingers.values(), (value) => value.slot),
-        );
-        let slot = 0;
-        while (slot < HidTouchScreen.CONTACT_COUNT && usedSlots.has(slot)) {
-            slot += 1;
+        const pending = this.#pending.get(id);
+        if (pending) {
+            pending.x = HidTouchScreen.#normalizeCoordinate(x);
+            pending.y = HidTouchScreen.#normalizeCoordinate(y);
         }
-        if (slot === HidTouchScreen.CONTACT_COUNT) {
-            for (const usedSlot of usedSlots) {
-                slot = Math.max(slot, usedSlot + 1);
+    }
+
+    /**
+     * Lifts a contact.
+     *
+     * Returns `true` when a report is required to carry the contact with
+     * `tip = 0`. A contact that never got a slot is removed without a report.
+     */
+    up(id: unknown): boolean {
+        const slot = this.#ids.get(id);
+        if (slot !== undefined) {
+            const finger = this.#slots[slot];
+            if (!finger?.down) {
+                return false;
+            }
+            finger.down = false;
+            this.#pendingLift.add(slot);
+            return true;
+        }
+        this.#pending.delete(id);
+        return false;
+    }
+
+    /**
+     * Lifts all active contacts and discards pending contacts.
+     *
+     * Returns `true` when a report is required to carry the lifted contacts.
+     */
+    reset(): boolean {
+        let lifted = this.#pendingLift.size !== 0;
+        for (let slot = 0; slot < HidTouchScreen.CONTACT_COUNT; slot += 1) {
+            const finger = this.#slots[slot];
+            if (finger?.down) {
+                finger.down = false;
+                this.#pendingLift.add(slot);
+                lifted = true;
             }
         }
-
-        this.#state.fingers.set(id, {
-            slot,
-            x: HidTouchScreen.#normalizeCoordinate(x),
-            y: HidTouchScreen.#normalizeCoordinate(y),
-        });
-    }
-
-    /** Updates the coordinates of an active contact. */
-    move(id: number | string, x: number, y: number) {
-        const finger = this.#state.fingers.get(id);
-        if (!finger) {
-            return;
-        }
-
-        finger.x = HidTouchScreen.#normalizeCoordinate(x);
-        finger.y = HidTouchScreen.#normalizeCoordinate(y);
-    }
-
-    /** Ends a contact. */
-    up(id: number | string) {
-        const finger = this.#state.fingers.get(id);
-        if (!finger) {
-            return;
-        }
-
-        this.#state.fingers.delete(id);
-        if (finger.slot >= HidTouchScreen.CONTACT_COUNT) {
-            return;
-        }
-
-        let next: HidTouchScreenFinger | undefined;
-        for (const candidate of this.#state.fingers.values()) {
-            if (candidate.slot >= HidTouchScreen.CONTACT_COUNT) {
-                next = candidate;
-                break;
-            }
-        }
-        if (next) {
-            next.slot = finger.slot;
-        }
-    }
-
-    /** Ends all active contacts. */
-    reset() {
-        this.#state.fingers.clear();
+        this.#pending.clear();
+        return lifted;
     }
 
     /**
      * Writes the current touchscreen state into a buffer.
      *
+     * Lifted contacts are included with `tip = 0`; their slots are freed after
+     * the report is serialized.
+     *
      * @param report The destination buffer.
      * @param prevReport The previous report used to classify update priority.
-     * @returns `true` when contact count, slot, or tip state changed.
+     * @returns `true` when contact count, contact identifier, or tip state changed.
      */
     writeInputReport(report: Uint8Array, prevReport: Uint8Array): boolean {
-        return HidTouchScreen.writeInputReport(this.#state, report, prevReport);
+        const priority = HidTouchScreen.writeInputReport(
+            this.#slots,
+            report,
+            prevReport,
+        );
+        this.#afterSerialization();
+        return priority;
     }
 
-    /** Creates a new buffer containing the current touchscreen report. */
+    /**
+     * Creates a new buffer containing the current touchscreen report.
+     *
+     * Lifted contacts are included with `tip = 0`; their slots are freed after
+     * the report is serialized.
+     */
     serializeInputReport(): Uint8Array<ArrayBuffer> {
-        return HidTouchScreen.serializeInputReport(this.#state);
+        const report = HidTouchScreen.serializeInputReport(this.#slots);
+        this.#afterSerialization();
+        return report;
+    }
+
+    #afterSerialization() {
+        const freedSlots: number[] = [];
+        for (const slot of this.#pendingLift) {
+            const finger = this.#slots[slot];
+            if (finger && !finger.down) {
+                this.#slots[slot] = undefined;
+                freedSlots.push(slot);
+            }
+        }
+        this.#pendingLift.clear();
+        if (freedSlots.length === 0) {
+            return;
+        }
+
+        for (const [id, slot] of this.#ids) {
+            if (this.#slots[slot] === undefined) {
+                this.#ids.delete(id);
+            }
+        }
+
+        freedSlots.sort((left, right) => left - right);
+        for (const slot of freedSlots) {
+            const next = this.#pending.entries().next().value;
+            if (!next) {
+                break;
+            }
+            const [id, position] = next;
+            this.#pending.delete(id);
+            this.#slots[slot] = {
+                down: true,
+                x: position.x,
+                y: position.y,
+            };
+            this.#ids.set(id, slot);
+        }
     }
 
     /** Clamps and rounds a coordinate to the range declared by the descriptor. */
