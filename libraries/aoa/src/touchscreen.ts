@@ -18,14 +18,22 @@ const FINGER_DESCRIPTOR = [
     0x75, 0x01,       //   Report Size (1)
     0x95, 0x01,       //   Report Count (1)
     0x81, 0x02,       //   Input (Data, Variable, Absolute)
-    0x95, 0x07,       //   Report Count (7)
+
+    0x09, 0x47,       //   Usage (Touch Valid)
+    0x15, 0x00,       //   Logical Minimum (0)
+    0x25, 0x01,       //   Logical Maximum (1)
+    0x75, 0x01,       //   Report Size (1)
+    0x95, 0x01,       //   Report Count (1)
+    0x81, 0x02,       //   Input (Data, Variable, Absolute)
+
+    0x95, 0x06,       //   Report Count (6)
     0x81, 0x03,       //   Input (Constant)
 
     0x05, 0x01,       //   Usage Page (Generic Desktop)
     0x09, 0x30,       //   Usage (X)
     0x09, 0x31,       //   Usage (Y)
     0x15, 0x00,       //   Logical Minimum (0)
-    0x26, 0xff, 0x7f, // Logical Maximum (32767)
+    0x26, 0xff, 0x7f, //   Logical Maximum (32767)
     0x75, 0x10,       //   Report Size (16)
     0x95, 0x02,       //   Report Count (2)
     0x81, 0x02,       //   Input (Data, Variable, Absolute)
@@ -50,8 +58,34 @@ const descriptorHead = [
     0x95, 0x01, //   Report Count (1)
     0x81, 0x02, //   Input (Data, Variable, Absolute)
 ] as const;
+
+/**
+ * Microsoft vendor feature that promotes the device to
+ * `HID_GROUP_MULTITOUCH_WIN_8` in Linux.
+ *
+ * `hid-core.c`'s `hid_scan_feature_usage()` sets `HID_SCAN_FLAG_MT_WIN_8` for
+ * these usages, and `hid-multitouch.c` only honours Touch Valid
+ * (`HID_DG_CONFIDENCE`) for `MT_CLS_WIN_8_*` classes. It is a separate report
+ * (ID 1) so it doesn't change the contact-count feature report or the input
+ * report.
+ */
+// prettier-ignore
+const descriptorTail = [
+    0x85, 0x01,       // Report ID (1)
+    0x06, 0x00, 0xff, // Usage Page (Vendor-Defined 0xFF00)
+    0x09, 0xc6,       // Usage (0xC6)
+    0x15, 0x00,       // Logical Minimum (0)
+    0x25, 0x01,       // Logical Maximum (1)
+    0x75, 0x08,       // Report Size (8)
+    0x95, 0x01,       // Report Count (1)
+    0xb1, 0x02,       // Feature (Data, Variable, Absolute)
+] as const;
+
 const descriptor = new Uint8Array(
-    descriptorHead.length + FINGER_DESCRIPTOR.length * 10 + 1,
+    descriptorHead.length +
+        FINGER_DESCRIPTOR.length * 10 +
+        descriptorTail.length +
+        1,
 );
 descriptor.set(descriptorHead, 0);
 
@@ -60,6 +94,8 @@ for (let index = 0; index < 10; index += 1) {
     descriptor.set(FINGER_DESCRIPTOR, offset);
     offset += FINGER_DESCRIPTOR.length;
 }
+descriptor.set(descriptorTail, offset);
+offset += descriptorTail.length;
 descriptor[offset] = 0xc0; // End Collection
 
 /**
@@ -72,6 +108,8 @@ descriptor[offset] = 0xc0; // End Collection
 export interface HidTouchScreenFinger {
     /** Whether the contact is currently touching. */
     down: boolean;
+    /** Whether the host should treat the contact as an intended touch. */
+    valid: boolean;
     /** Horizontal coordinate in the descriptor's range. */
     x: number;
     /** Vertical coordinate in the descriptor's range. */
@@ -150,7 +188,7 @@ export class HidTouchScreen {
             }
 
             report[offset] = slot;
-            report[offset + 1] = finger.down ? 1 : 0;
+            report[offset + 1] = (finger.down ? 1 : 0) | (finger.valid ? 2 : 0);
             const x = HidTouchScreen.#normalizeCoordinate(finger.x);
             const y = HidTouchScreen.#normalizeCoordinate(finger.y);
             report[offset + 2] = x & 0xff;
@@ -210,6 +248,11 @@ export class HidTouchScreen {
         return this.#pending.size !== 0;
     }
 
+    /** Whether any contact is currently touching. */
+    get hasActiveContacts(): boolean {
+        return this.#slots.some((finger) => finger?.down);
+    }
+
     /**
      * Starts a contact.
      *
@@ -240,7 +283,12 @@ export class HidTouchScreen {
                 this.#slots[slot] === undefined &&
                 !this.#pendingLift.has(slot)
             ) {
-                this.#slots[slot] = { down: true, x: hidX, y: hidY };
+                this.#slots[slot] = {
+                    down: true,
+                    valid: true,
+                    x: hidX,
+                    y: hidY,
+                };
                 this.#ids.set(id, slot);
                 return;
             }
@@ -295,6 +343,32 @@ export class HidTouchScreen {
     }
 
     /**
+     * Cancels a contact.
+     *
+     * The lift report carries `tip = 0` and `valid = false`, so hosts that
+     * support Touch Valid can reject it as an unintended touch instead of
+     * treating it as a tap. A contact that never got a slot is removed without
+     * a report.
+     *
+     * Returns `true` when a report is required to carry the contact.
+     */
+    cancel(id: unknown): boolean {
+        const slot = this.#ids.get(id);
+        if (slot !== undefined) {
+            const finger = this.#slots[slot];
+            if (!finger?.down) {
+                return false;
+            }
+            finger.down = false;
+            finger.valid = false;
+            this.#pendingLift.add(slot);
+            return true;
+        }
+        this.#pending.delete(id);
+        return false;
+    }
+
+    /**
      * Lifts all active contacts and discards pending contacts.
      *
      * Returns `true` when a report is required to carry the lifted contacts.
@@ -305,6 +379,7 @@ export class HidTouchScreen {
             const finger = this.#slots[slot];
             if (finger?.down) {
                 finger.down = false;
+                finger.valid = false;
                 this.#pendingLift.add(slot);
                 lifted = true;
             }
@@ -375,6 +450,7 @@ export class HidTouchScreen {
             this.#pending.delete(id);
             this.#slots[slot] = {
                 down: true,
+                valid: true,
                 x: position.x,
                 y: position.y,
             };
