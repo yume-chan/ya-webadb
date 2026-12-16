@@ -1,4 +1,11 @@
+import * as HidReportType from "./hid-report-type-value.js";
 import { AoaRequestType } from "./type.js";
+
+/** HID report types handled by AOA HID devices. */
+// biome-ignore lint/suspicious/noRedeclare: TypeScript declaration merging for enum-like object
+type HidReportType = (typeof HidReportType)[keyof typeof HidReportType];
+
+export { HidReportType };
 
 export async function aoaHidRegister(
     device: USBDevice,

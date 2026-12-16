@@ -1,14 +1,11 @@
+import * as AoaAudioMode from "./audio-mode-value.js";
 import { AoaRequestType } from "./type.js";
 
-// The original plan is to add more audio modes,
-// but AOA audio accessory mode is soon deprecated in Android 8.
-export enum AoaAudioMode {
-    Off,
-    /**
-     * 2 channel, 16 bit, 44.1KHz PCM
-     */
-    On,
-}
+/** AOA audio accessory modes. */
+// biome-ignore lint/suspicious/noRedeclare: TypeScript declaration merging for enum-like object
+type AoaAudioMode = (typeof AoaAudioMode)[keyof typeof AoaAudioMode];
+
+export { AoaAudioMode };
 
 /**
  * Sets the audio mode. This method must be called before {@link aoaStartAccessory}.

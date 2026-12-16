@@ -1,225 +1,19 @@
-// cspell:ignore Oper
+import * as HidKeyCode from "./key-code-value.js";
 
-// Most names follow Web API `KeyboardEvent.code`,
-export enum HidKeyCode {
-    KeyA = 4,
-    KeyB,
-    KeyC,
-    KeyD,
-    KeyE,
-    KeyF,
-    KeyG,
-    KeyH,
-    KeyI,
-    KeyJ,
-    KeyK,
-    KeyL,
-    KeyM,
-    KeyN,
-    KeyO,
-    KeyP,
-    KeyQ,
-    KeyR,
-    KeyS,
-    KeyT,
-    KeyU,
-    KeyV,
-    KeyW,
-    KeyX,
-    KeyY,
-    KeyZ,
-    Digit1,
-    Digit2,
-    Digit3,
-    Digit4,
-    Digit5,
-    Digit6,
-    Digit7,
-    Digit8,
-    Digit9,
-    Digit0,
-    Enter,
-    Escape,
-    Backspace,
-    Tab,
-    Space,
-    Minus,
-    Equal,
-    BracketLeft,
-    BracketRight,
-    Backslash,
-    NonUsHash,
-    Semicolon,
-    Quote,
-    Backquote,
-    Comma,
-    Period,
-    Slash,
-    CapsLock,
-    F1,
-    F2,
-    F3,
-    F4,
-    F5,
-    F6,
-    F7,
-    F8,
-    F9,
-    F10,
-    F11,
-    F12,
-    PrintScreen,
-    ScrollLock,
-    Pause,
-    Insert,
-    Home,
-    PageUp,
-    Delete,
-    End,
-    PageDown,
-    ArrowRight,
-    ArrowLeft,
-    ArrowDown,
-    ArrowUp,
-    NumLock,
-    NumpadDivide,
-    NumpadMultiply,
-    NumpadSubtract,
-    NumpadAdd,
-    NumpadEnter,
-    Numpad1,
-    Numpad2,
-    Numpad3,
-    Numpad4,
-    Numpad5,
-    Numpad6,
-    Numpad7,
-    Numpad8,
-    Numpad9,
-    Numpad0,
-    NumpadDecimal,
-    NonUsBackslash,
-    ContextMenu,
-    Power,
-    NumpadEqual,
-    F13,
-    F14,
-    F15,
-    F16,
-    F17,
-    F18,
-    F19,
-    F20,
-    F21,
-    F22,
-    F23,
-    F24,
+// Most names follow Web API `KeyboardEvent.code`.
+// biome-ignore lint/suspicious/noRedeclare: TypeScript declaration merging for enum-like object
+type HidKeyCode = (typeof HidKeyCode)[keyof typeof HidKeyCode];
 
-    Execute,
-    Help,
-    Menu,
-    Select,
-    Stop,
-    Again,
-    Undo,
-    Cut,
-    Copy,
-    Paste,
-    Find,
-    Mute,
-    VolumeUp,
-    VolumeDown,
-    LockingCapsLock,
-    LockingNumLock,
-    LockingScrollLock,
-    NumpadComma,
-    KeypadEqualSign,
-    International1,
-    International2,
-    International3,
-    International4,
-    International5,
-    International6,
-    International7,
-    International8,
-    International9,
-    Lang1,
-    Lang2,
-    Lang3,
-    Lang4,
-    Lang5,
-    Lang6,
-    Lang7,
-    Lang8,
-    Lang9,
-    AlternateErase,
-    SysReq,
-    Cancel,
-    Clear,
-    Prior,
-    Return2,
-    Separator,
-    Out,
-    Oper,
-    ClearAgain,
-    CrSel,
-    ExSel,
+export { HidKeyCode };
 
-    Keypad00 = 0xb0,
-    Keypad000,
-    ThousandsSeparator,
-    DecimalSeparator,
-    CurrencyUnit,
-    CurrencySubUnit,
-    KeypadLeftParen,
-    KeypadRightParen,
-    KeypadLeftBrace,
-    KeypadRightBrace,
-    KeypadTab,
-    KeypadBackspace,
-    KeypadA,
-    KeypadB,
-    KeypadC,
-    KeypadD,
-    KeypadE,
-    KeypadF,
-    KeypadXor,
-    KeypadPower,
-    KeypadPercent,
-    KeypadLess,
-    KeypadGreater,
-    KeypadAmpersand,
-    KeypadDblAmpersand,
-    KeypadVerticalBar,
-    KeypadDblVerticalBar,
-    KeypadColon,
-    KeypadHash,
-    KeypadSpace,
-    KeypadAt,
-    KeypadExclamation,
-    KeypadMemStore,
-    KeypadMemRecall,
-    KeypadMemClear,
-    KeypadMemAdd,
-    KeypadMemSubtract,
-    KeypadMemMultiply,
-    KeypadMemDivide,
-    KeypadPlusMinus,
-    KeypadClear,
-    KeypadClearEntry,
-    KeypadBinary,
-    KeypadOctal,
-    KeypadDecimal,
-    KeypadHexadecimal,
-
-    ControlLeft = 0xe0,
-    ShiftLeft,
-    AltLeft,
-    MetaLeft,
-    ControlRight,
-    ShiftRight,
-    AltRight,
-    MetaRight,
+/**
+ * The current key and modifier state used to produce a keyboard input report.
+ */
+export interface HidKeyboardState {
+    /** Bit mask for the eight modifier keys. */
+    modifiers: number;
+    /** Currently pressed non-modifier keys. */
+    keys: ReadonlySet<HidKeyCode>;
 }
 
 export class HidKeyboard {
@@ -271,44 +65,117 @@ export class HidKeyboard {
         ],
     );
 
+    /** The size of an input report, in bytes. */
     static readonly REPORT_SIZE = 8;
 
-    #modifiers = 0;
-    #keys = new Set<HidKeyCode>();
-
-    down(key: HidKeyCode) {
-        if (key >= HidKeyCode.ControlLeft && key <= HidKeyCode.MetaRight) {
-            this.#modifiers |= 1 << (key - HidKeyCode.ControlLeft);
-        } else {
-            this.#keys.add(key);
+    /**
+     * Writes a keyboard report and reports whether a key or modifier changed.
+     *
+     * @param state The keyboard state to serialize.
+     * @param report The destination buffer.
+     * @param prevReport The previous report used to classify update priority.
+     * @returns `true` when the pressed-key or modifier state changed.
+     */
+    static writeInputReport(
+        state: Readonly<HidKeyboardState>,
+        report: Uint8Array,
+        prevReport: Uint8Array,
+    ): boolean {
+        if (report.byteLength < HidKeyboard.REPORT_SIZE) {
+            throw new RangeError("Keyboard report buffer is too small");
         }
-    }
-
-    up(key: HidKeyCode) {
-        if (key >= HidKeyCode.ControlLeft && key <= HidKeyCode.MetaRight) {
-            this.#modifiers &= ~(1 << (key - HidKeyCode.ControlLeft));
-        } else {
-            this.#keys.delete(key);
+        if (prevReport.byteLength < HidKeyboard.REPORT_SIZE) {
+            throw new RangeError(
+                "Previous keyboard report buffer is too small",
+            );
         }
-    }
 
-    reset() {
-        this.#modifiers = 0;
-        this.#keys.clear();
-    }
-
-    updateReport(report: Uint8Array) {
-        report[0] = this.#modifiers;
-        let i = 2;
-        for (const key of this.#keys) {
-            if (i >= report.length) {
+        report.fill(0, 0, HidKeyboard.REPORT_SIZE);
+        report[0] = state.modifiers;
+        let index = 2;
+        for (const key of state.keys) {
+            if (index >= HidKeyboard.REPORT_SIZE) {
                 break;
             }
-            report[i] = key;
-            i += 1;
+            report[index] = key;
+            index += 1;
         }
-        for (; i < report.length; i += 1) {
-            report[i] = 0;
+
+        return (
+            report[0] !== prevReport[0] ||
+            report[2] !== prevReport[2] ||
+            report[3] !== prevReport[3] ||
+            report[4] !== prevReport[4] ||
+            report[5] !== prevReport[5] ||
+            report[6] !== prevReport[6] ||
+            report[7] !== prevReport[7]
+        );
+    }
+
+    /**
+     * Creates a new buffer containing a keyboard report.
+     *
+     * @param state The keyboard state to serialize.
+     * @returns The serialized report.
+     */
+    static serializeInputReport(
+        state: Readonly<HidKeyboardState>,
+    ): Uint8Array<ArrayBuffer> {
+        const report = new Uint8Array(HidKeyboard.REPORT_SIZE);
+        HidKeyboard.writeInputReport(
+            state,
+            report,
+            HidKeyboard.#emptyPreviousReport,
+        );
+        return report;
+    }
+
+    static readonly #emptyPreviousReport = new Uint8Array(
+        HidKeyboard.REPORT_SIZE,
+    );
+
+    #state = {
+        modifiers: 0,
+        keys: new Set<HidKeyCode>(),
+    };
+
+    /** Adds a key to the current pressed state. */
+    down(key: HidKeyCode) {
+        if (key >= HidKeyCode.ControlLeft && key <= HidKeyCode.MetaRight) {
+            this.#state.modifiers |= 1 << (key - HidKeyCode.ControlLeft);
+        } else {
+            this.#state.keys.add(key);
         }
+    }
+
+    /** Removes a key from the current pressed state. */
+    up(key: HidKeyCode) {
+        if (key >= HidKeyCode.ControlLeft && key <= HidKeyCode.MetaRight) {
+            this.#state.modifiers &= ~(1 << (key - HidKeyCode.ControlLeft));
+        } else {
+            this.#state.keys.delete(key);
+        }
+    }
+
+    /** Releases all currently pressed keys. */
+    reset() {
+        this.#state.modifiers = 0;
+        this.#state.keys.clear();
+    }
+
+    /**
+     * Writes the current keyboard state into a buffer.
+     *
+     * @param report The destination buffer.
+     * @param prevReport The previous report used to classify update priority.
+     * @returns `true` when the pressed-key or modifier state changed.
+     */
+    writeInputReport(report: Uint8Array, prevReport: Uint8Array): boolean {
+        return HidKeyboard.writeInputReport(this.#state, report, prevReport);
+    }
+
+    /** Creates a new buffer containing the current keyboard report. */
+    serializeInputReport(): Uint8Array<ArrayBuffer> {
+        return HidKeyboard.serializeInputReport(this.#state);
     }
 }
