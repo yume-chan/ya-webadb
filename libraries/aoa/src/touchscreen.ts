@@ -45,6 +45,7 @@ const descriptorHead = [
     0x05, 0x0d, // Usage Page (Digitizers)
     0x09, 0x04, // Usage (Touch Screen)
     0xa1, 0x01, // Collection (Application)
+    0x85, 0x01, //   Report ID (1)
     0x09, 0x55, //   Usage (Contact Count Maximum)
     0x15, 0x00, //   Logical Minimum (0)
     0x25, 0x0a, //   Logical Maximum (10)
@@ -66,12 +67,13 @@ const descriptorHead = [
  * `hid-core.c`'s `hid_scan_feature_usage()` sets `HID_SCAN_FLAG_MT_WIN_8` for
  * these usages, and `hid-multitouch.c` only honours Touch Valid
  * (`HID_DG_CONFIDENCE`) for `MT_CLS_WIN_8_*` classes. It is a separate report
- * (ID 1) so it doesn't change the contact-count feature report or the input
- * report.
+ * (ID 2) so it doesn't change the contact-count feature report or the input
+ * report. Every report has an ID because a descriptor must not mix numbered
+ * reports with the unnumbered report (ID 0).
  */
 // prettier-ignore
 const descriptorTail = [
-    0x85, 0x01,       // Report ID (1)
+    0x85, 0x02,       // Report ID (2)
     0x06, 0x00, 0xff, // Usage Page (Vendor-Defined 0xFF00)
     0x09, 0xc6,       // Usage (0xC6)
     0x15, 0x00,       // Logical Minimum (0)
@@ -129,10 +131,12 @@ export type HidTouchScreenState = readonly (HidTouchScreenFinger | undefined)[];
 export class HidTouchScreen {
     /** The HID report descriptor for the ten-point touchscreen. */
     static readonly DESCRIPTOR = descriptor;
+    /** Report ID of the touchscreen input and contact-count feature reports. */
+    static readonly REPORT_ID = 1;
     /** Maximum simultaneous contacts supported by the report. */
     static readonly CONTACT_COUNT = 10;
-    /** The size of an input report, in bytes. */
-    static readonly REPORT_SIZE = 1 + 6 * HidTouchScreen.CONTACT_COUNT;
+    /** The size of an input report, in bytes, including the report ID. */
+    static readonly REPORT_SIZE = 2 + 6 * HidTouchScreen.CONTACT_COUNT;
     /** Maximum coordinate value accepted by the descriptor. */
     static readonly MAX_COORDINATE = 0x7fff;
 
@@ -144,8 +148,15 @@ export class HidTouchScreen {
      * @returns The feature report, or `undefined` when this class doesn't handle it.
      */
     static onGetReport = (reportType: number, reportNumber: number) => {
-        if (reportType === HidReportType.Feature && reportNumber === 0) {
-            return new Uint8Array([HidTouchScreen.CONTACT_COUNT]);
+        if (
+            reportType === HidReportType.Feature &&
+            reportNumber === HidTouchScreen.REPORT_ID
+        ) {
+            // The reply carries the report ID because the report is numbered.
+            return new Uint8Array([
+                HidTouchScreen.REPORT_ID,
+                HidTouchScreen.CONTACT_COUNT,
+            ]);
         }
         return undefined;
     };
@@ -175,8 +186,11 @@ export class HidTouchScreen {
             );
         }
         report.fill(0, 0, HidTouchScreen.REPORT_SIZE);
+        // Byte 0 is the report ID, byte 1 the contact count, then one 6-byte
+        // record per reported contact.
+        report[0] = HidTouchScreen.REPORT_ID;
         let reportCount = 0;
-        let offset = 1;
+        let offset = 2;
         for (
             let slot = 0;
             slot < state.length && slot < HidTouchScreen.CONTACT_COUNT;
@@ -199,10 +213,10 @@ export class HidTouchScreen {
             reportCount += 1;
         }
 
-        report[0] = reportCount;
-        let priority = report[0] !== prevReport[0];
+        report[1] = reportCount;
+        let priority = report[1] !== prevReport[1];
         for (let record = 0; record < reportCount; record += 1) {
-            const offset = 1 + record * 6;
+            const offset = 2 + record * 6;
             if (
                 report[offset] !== prevReport[offset] ||
                 report[offset + 1] !== prevReport[offset + 1]
@@ -303,21 +317,24 @@ export class HidTouchScreen {
      * Moves for a lifted contact are ignored; a move never resurrects it.
      */
     move(id: unknown, x: number, y: number) {
+        const hidX = HidTouchScreen.#normalizeCoordinate(x);
+        const hidY = HidTouchScreen.#normalizeCoordinate(y);
+
         const slot = this.#ids.get(id);
         if (slot !== undefined) {
             const finger = this.#slots[slot];
             if (!finger?.down) {
                 return;
             }
-            finger.x = HidTouchScreen.#normalizeCoordinate(x);
-            finger.y = HidTouchScreen.#normalizeCoordinate(y);
+            finger.x = hidX;
+            finger.y = hidY;
             return;
         }
 
         const pending = this.#pending.get(id);
         if (pending) {
-            pending.x = HidTouchScreen.#normalizeCoordinate(x);
-            pending.y = HidTouchScreen.#normalizeCoordinate(y);
+            pending.x = hidX;
+            pending.y = hidY;
         }
     }
 
