@@ -142,6 +142,12 @@ const ResolveActivityOptionsMap: Partial<
     user: "--user",
 };
 
+const SetEnabledSettingOptionsMap: Partial<
+    Record<keyof PackageManager.SetEnabledSettingOptions, string>
+> = {
+    user: "--user",
+};
+
 function buildInstallCommand(
     command: string,
     options: PackageManager.InstallOptions | undefined,
@@ -489,6 +495,54 @@ export class PackageManager {
         }
     }
 
+    async #setEnabledSetting(
+        command: "disable-user" | "enable",
+        packageName: string,
+        options?: Optional<PackageManager.SetEnabledSettingOptions>,
+    ): Promise<void> {
+        const args = buildCommand(
+            [PackageManager.ServiceName, command],
+            options,
+            SetEnabledSettingOptionsMap,
+        );
+        args.push(packageName);
+
+        const output = await this.#cmd
+            .spawn(args)
+            .wait()
+            .toString()
+            .then((output) => output.trim());
+
+        const expected =
+            command === "enable" ? "new state: enabled" : "new state: disabled";
+        if (!output.includes(expected)) {
+            throw new Error(output);
+        }
+    }
+
+    /**
+     * Disables a package for a user (`pm disable-user`).
+     *
+     * Only changes the enabled state for the specified user, not the whole
+     * device. Use {@link enable} to enable it again.
+     */
+    async disableUser(
+        packageName: string,
+        options?: Optional<PackageManager.SetEnabledSettingOptions>,
+    ): Promise<void> {
+        await this.#setEnabledSetting("disable-user", packageName, options);
+    }
+
+    /**
+     * Enables a package for a user (`pm enable`).
+     */
+    async enable(
+        packageName: string,
+        options?: Optional<PackageManager.SetEnabledSettingOptions>,
+    ): Promise<void> {
+        await this.#setEnabledSetting("enable", packageName, options);
+    }
+
     async resolveActivity(
         options: PackageManager.ResolveActivityOptions,
     ): Promise<string | undefined> {
@@ -682,6 +736,10 @@ export namespace PackageManager {
          * On Android 10 and lower, only one split name can be specified.
          */
         splitNames: readonly string[];
+    }
+
+    export interface SetEnabledSettingOptions {
+        user: SingleUserOrAll;
     }
 
     export interface ResolveActivityOptions {
