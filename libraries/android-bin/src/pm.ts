@@ -16,7 +16,7 @@ import {
 import { Cmd } from "./cmd/index.js";
 import type { Intent } from "./intent.js";
 import { serializeIntent } from "./intent.js";
-import type { Optional, SingleUserOrAll } from "./utils.js";
+import type { Optional, SingleUser, SingleUserOrAll } from "./utils.js";
 import { buildCommand } from "./utils.js";
 
 export enum PackageManagerInstallLocation {
@@ -739,7 +739,7 @@ export namespace PackageManager {
     }
 
     export interface SetEnabledSettingOptions {
-        user: SingleUserOrAll;
+        user: SingleUser;
     }
 
     export interface ResolveActivityOptions {
