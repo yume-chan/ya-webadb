@@ -4,7 +4,7 @@
 // cspell:ignore versioncode
 // cspell:ignore dexopt
 
-import type { Adb, AdbNoneProtocolProcess } from "@yume-chan/adb";
+import type { Adb } from "@yume-chan/adb";
 import { escapeArg } from "@yume-chan/adb";
 import type { MaybeConsumable, ReadableStream } from "@yume-chan/stream-extra";
 import {
@@ -412,6 +412,24 @@ export class PackageManager {
     }
 
     /**
+     * Chooses whether to use `pm` or `cmd` based on the API level.
+     * @param command The command and args for `cmd`
+     * @param cmdApiLevel The minimal API level to use `cmd`
+     * @returns The spawned process
+     */
+    #spawn(command: string[], cmdApiLevel: number) {
+        // For compatibility, if `#apiLevel` is not set, always use `pm`
+        if (this.#apiLevel === undefined || this.#apiLevel < cmdApiLevel) {
+            command[0] = PackageManager.CommandName;
+            return this.#adb.subprocess.noneProtocol.spawn(
+                command.map(escapeArg),
+            );
+        }
+
+        return this.#cmd.spawn(command);
+    }
+
+    /**
      * Gets APK file paths for a package.
      *
      * On supported Android versions, all split APKs are included.
@@ -439,15 +457,7 @@ export class PackageManager {
         command.push(packageName);
 
         // Android 7 and 8 support `cmd package` but not `cmd package path` command
-        let process: AdbNoneProtocolProcess;
-        if (this.#apiLevel !== undefined && this.#apiLevel <= 27) {
-            command[0] = PackageManager.CommandName;
-            process = await this.#adb.subprocess.noneProtocol.spawn(
-                command.map(escapeArg),
-            );
-        } else {
-            process = await this.#cmd.spawn(command);
-        }
+        const process = await this.#spawn(command, 28);
 
         const lines = process.output
             .pipeThrough(new TextDecoderStream())
@@ -506,7 +516,7 @@ export class PackageManager {
             typeof options?.user === "string"
         ) {
             throw new Error(
-                "Setting user is not supported on API level 23 or lower",
+                "Only numeric user IDs are supported on API level 23 or lower",
             );
         }
 
@@ -517,8 +527,9 @@ export class PackageManager {
         );
         args.push(packageName);
 
-        const output = await this.#cmd
-            .spawn(args)
+        // `cmd package enable` and `cmd package disable-user`
+        // requires Android 9 (API level 28) or higher
+        const output = await this.#spawn(args, 28)
             .wait()
             .toString()
             .then((output) => output.trim());
@@ -685,15 +696,7 @@ export class PackageManager {
         // Android 7 did support `cmd package install-commit` command,
         // but it wrote the "Success" message to an incorrect output stream,
         // causing `checkResult` to fail with an empty message
-        let process: AdbNoneProtocolProcess;
-        if (this.#apiLevel !== undefined && this.#apiLevel <= 25) {
-            command[0] = PackageManager.CommandName;
-            process = await this.#adb.subprocess.noneProtocol.spawn(
-                command.map(escapeArg),
-            );
-        } else {
-            process = await this.#cmd.spawn(command);
-        }
+        const process = await this.#spawn(command, 26);
 
         await this.checkResult(process.output);
     }
