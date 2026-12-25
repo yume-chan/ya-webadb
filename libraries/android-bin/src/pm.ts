@@ -500,6 +500,16 @@ export class PackageManager {
         packageName: string,
         options?: Optional<PackageManager.SetEnabledSettingOptions>,
     ): Promise<void> {
+        if (
+            this.#apiLevel &&
+            this.#apiLevel <= 23 &&
+            typeof options?.user === "string"
+        ) {
+            throw new Error(
+                "Setting user is not supported on API level 23 or lower",
+            );
+        }
+
         const args = buildCommand(
             [PackageManager.ServiceName, command],
             options,
