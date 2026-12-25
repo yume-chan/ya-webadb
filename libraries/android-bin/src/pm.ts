@@ -524,7 +524,9 @@ export class PackageManager {
             .then((output) => output.trim());
 
         const expected =
-            command === "enable" ? "new state: enabled" : "new state: disabled";
+            command === "enable"
+                ? "new state: enabled"
+                : "new state: disabled-user";
         if (!output.includes(expected)) {
             throw new Error(output);
         }
