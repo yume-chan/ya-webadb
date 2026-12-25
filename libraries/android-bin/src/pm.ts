@@ -512,11 +512,11 @@ export class PackageManager {
     ): Promise<void> {
         if (
             this.#apiLevel &&
-            this.#apiLevel <= 23 &&
+            this.#apiLevel < 28 &&
             typeof options?.user === "string"
         ) {
             throw new Error(
-                "Only numeric user IDs are supported on API level 23 or lower",
+                "Only numeric user IDs are supported before API level 28",
             );
         }
 
