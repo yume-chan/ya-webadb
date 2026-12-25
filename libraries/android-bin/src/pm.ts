@@ -4,7 +4,7 @@
 // cspell:ignore versioncode
 // cspell:ignore dexopt
 
-import type { Adb, AdbNoneProtocolProcess } from "@yume-chan/adb";
+import type { Adb } from "@yume-chan/adb";
 import { escapeArg } from "@yume-chan/adb";
 import type { MaybeConsumable, ReadableStream } from "@yume-chan/stream-extra";
 import {
@@ -16,7 +16,7 @@ import {
 import { Cmd } from "./cmd/index.js";
 import type { Intent } from "./intent.js";
 import { serializeIntent } from "./intent.js";
-import type { Optional, SingleUserOrAll } from "./utils.js";
+import type { Optional, SingleUser, SingleUserOrAll } from "./utils.js";
 import { buildCommand } from "./utils.js";
 
 export enum PackageManagerInstallLocation {
@@ -138,6 +138,12 @@ const UninstallOptionsMap: Record<
 
 const ResolveActivityOptionsMap: Partial<
     Record<keyof PackageManager.ResolveActivityOptions, string>
+> = {
+    user: "--user",
+};
+
+const SetEnabledSettingOptionsMap: Partial<
+    Record<keyof PackageManager.SetEnabledSettingOptions, string>
 > = {
     user: "--user",
 };
@@ -406,6 +412,24 @@ export class PackageManager {
     }
 
     /**
+     * Chooses whether to use `pm` or `cmd` based on the API level.
+     * @param command The command and args for `cmd`
+     * @param cmdApiLevel The minimal API level to use `cmd`
+     * @returns The spawned process
+     */
+    #spawn(command: string[], cmdApiLevel: number) {
+        // For compatibility, if `#apiLevel` is not set, always use `pm`
+        if (this.#apiLevel === undefined || this.#apiLevel < cmdApiLevel) {
+            command[0] = PackageManager.CommandName;
+            return this.#adb.subprocess.noneProtocol.spawn(
+                command.map(escapeArg),
+            );
+        }
+
+        return this.#cmd.spawn(command);
+    }
+
+    /**
      * Gets APK file paths for a package.
      *
      * On supported Android versions, all split APKs are included.
@@ -433,15 +457,7 @@ export class PackageManager {
         command.push(packageName);
 
         // Android 7 and 8 support `cmd package` but not `cmd package path` command
-        let process: AdbNoneProtocolProcess;
-        if (this.#apiLevel !== undefined && this.#apiLevel <= 27) {
-            command[0] = PackageManager.CommandName;
-            process = await this.#adb.subprocess.noneProtocol.spawn(
-                command.map(escapeArg),
-            );
-        } else {
-            process = await this.#cmd.spawn(command);
-        }
+        const process = await this.#spawn(command, 28);
 
         const lines = process.output
             .pipeThrough(new TextDecoderStream())
@@ -487,6 +503,67 @@ export class PackageManager {
         if (output !== "Success") {
             throw new Error(output);
         }
+    }
+
+    async #setEnabledSetting(
+        command: "disable-user" | "enable",
+        packageName: string,
+        options?: Optional<PackageManager.SetEnabledSettingOptions>,
+    ): Promise<void> {
+        if (
+            this.#apiLevel &&
+            this.#apiLevel < 28 &&
+            typeof options?.user === "string"
+        ) {
+            throw new Error(
+                "Only numeric user IDs are supported before API level 28",
+            );
+        }
+
+        const args = buildCommand(
+            [PackageManager.ServiceName, command],
+            options,
+            SetEnabledSettingOptionsMap,
+        );
+        args.push(packageName);
+
+        // `cmd package enable` and `cmd package disable-user`
+        // requires Android 9 (API level 28) or higher
+        const output = await this.#spawn(args, 28)
+            .wait()
+            .toString()
+            .then((output) => output.trim());
+
+        const expected =
+            command === "enable"
+                ? "new state: enabled"
+                : "new state: disabled-user";
+        if (!output.includes(expected)) {
+            throw new Error(output);
+        }
+    }
+
+    /**
+     * Disables a package for a user (`pm disable-user`).
+     *
+     * Only changes the enabled state for the specified user, not the whole
+     * device. Use {@link enable} to enable it again.
+     */
+    async disableUser(
+        packageName: string,
+        options?: Optional<PackageManager.SetEnabledSettingOptions>,
+    ): Promise<void> {
+        await this.#setEnabledSetting("disable-user", packageName, options);
+    }
+
+    /**
+     * Enables a package for a user (`pm enable`).
+     */
+    async enable(
+        packageName: string,
+        options?: Optional<PackageManager.SetEnabledSettingOptions>,
+    ): Promise<void> {
+        await this.#setEnabledSetting("enable", packageName, options);
     }
 
     async resolveActivity(
@@ -619,15 +696,7 @@ export class PackageManager {
         // Android 7 did support `cmd package install-commit` command,
         // but it wrote the "Success" message to an incorrect output stream,
         // causing `checkResult` to fail with an empty message
-        let process: AdbNoneProtocolProcess;
-        if (this.#apiLevel !== undefined && this.#apiLevel <= 25) {
-            command[0] = PackageManager.CommandName;
-            process = await this.#adb.subprocess.noneProtocol.spawn(
-                command.map(escapeArg),
-            );
-        } else {
-            process = await this.#cmd.spawn(command);
-        }
+        const process = await this.#spawn(command, 26);
 
         await this.checkResult(process.output);
     }
@@ -682,6 +751,10 @@ export namespace PackageManager {
          * On Android 10 and lower, only one split name can be specified.
          */
         splitNames: readonly string[];
+    }
+
+    export interface SetEnabledSettingOptions {
+        user: SingleUser;
     }
 
     export interface ResolveActivityOptions {
