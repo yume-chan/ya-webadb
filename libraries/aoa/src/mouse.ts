@@ -8,59 +8,100 @@ export interface HidMouseState {
     movementX: number;
     /** Relative vertical movement since the last report. */
     movementY: number;
-    /** Horizontal scroll delta since the last report. */
+    /**
+     * Horizontal scroll delta since the last report, in mouse wheel notches.
+     *
+     * Must be in the range [-1.27, 1.27], inclusive.
+     * Fractional values are allowed and send to the device using high-resolution mode.
+     */
     scrollX: number;
-    /** Vertical scroll delta since the last report. */
+    /**
+     * Vertical scroll delta since the last report, in mouse wheel notches.
+     *
+     * Must be in the range [-1.27, 1.27], inclusive.
+     * Fractional values are allowed and send to the device using high-resolution mode.
+     */
     scrollY: number;
 }
 
 export class HidMouse {
+    static readonly WheelResolutionMultiplier = 100;
+
+    static readonly InputReportId = 1;
+
     /** The HID report descriptor for a five-button relative mouse. */
     static readonly DESCRIPTOR = new Uint8Array(
         // prettier-ignore
         [
-            0x05, 0x01,       // Usage Page (Generic Desktop)
-            0x09, 0x02,       // Usage (Mouse)
-            0xa1, 0x01,       // Collection (Application)
-            0x09, 0x01,       //     Usage (Pointer)
-            0xa1, 0x00,       //     Collection (Physical)
-            0x05, 0x09,       //         Usage Page (Button)
-            0x19, 0x01,       //         Usage Minimum (Button 1)
-            0x29, 0x05,       //         Usage Maximum (Button 5)
-            0x15, 0x00,       //         Logical Minimum (0)
-            0x25, 0x01,       //         Logical Maximum (1)
-            0x75, 0x01,       //         Report Size (1)
-            0x95, 0x05,       //         Report Count (5)
-            0x81, 0x02,       //         Input (Data, Variable, Absolute)
+            0x05, 0x01,                           // Usage Page (Generic Desktop)
+            0x09, 0x02,                           // Usage (Mouse)
+            0xa1, 0x01,                           // Collection (Application)
+            0x09, 0x01,                           //     Usage (Pointer)
+            0xa1, 0x00,                           //     Collection (Physical)
+            0x85, this.InputReportId,             //         Report ID (InputReportId)
+            0x05, 0x09,                           //         Usage Page (Button)
+            0x19, 0x01,                           //         Usage Minimum (Button 1)
+            0x29, 0x05,                           //         Usage Maximum (Button 5)
+            0x15, 0x00,                           //         Logical Minimum (0)
+            0x25, 0x01,                           //         Logical Maximum (1)
+            0x75, 0x01,                           //         Report Size (1)
+            0x95, 0x05,                           //         Report Count (5)
+            0x81, 0x02,                           //         Input (Data, Variable, Absolute)
 
-            0x75, 0x03,       //         Report Size (3)
-            0x95, 0x01,       //         Report Count (1)
-            0x81, 0x01,       //         Input (Constant)
+            0x75, 0x03,                           //         Report Size (3)
+            0x95, 0x01,                           //         Report Count (1)
+            0x81, 0x01,                           //         Input (Constant)
 
-            0x05, 0x01,       //         Usage Page (Generic Desktop)
-            0x09, 0x30,       //         Usage (X)
-            0x09, 0x31,       //         Usage (Y)
-            0x09, 0x38,       //         Usage (Wheel)
-            0x15, 0x81,       //         Logical Minimum (-127)
-            0x25, 0x7f,       //         Logical Maximum (127)
-            0x75, 0x08,       //         Report Size (8)
-            0x95, 0x03,       //         Report Count (3)
-            0x81, 0x06,       //         Input (Data, Variable, Relative)
+            0x05, 0x01,                           //         Usage Page (Generic Desktop)
+            0x09, 0x30,                           //         Usage (X)
+            0x09, 0x31,                           //         Usage (Y)
+            0x15, 0x81,                           //         Logical Minimum (-127)
+            0x25, 0x7f,                           //         Logical Maximum (127)
+            0x75, 0x08,                           //         Report Size (8)
+            0x95, 0x02,                           //         Report Count (2)
+            0x81, 0x06,                           //         Input (Data, Variable, Relative)
 
-            0x05, 0x0C,       //         Usage Page (Consumer)
-            0x0A, 0x38, 0x02, //         Usage (AC Pan)
-            0x15, 0x81,       //         Logical Minimum (-127)
-            0x25, 0x7f,       //         Logical Maximum (127)
-            0x75, 0x08,       //         Report Size (8)
-            0x95, 0x01,       //         Report Count (1)
-            0x81, 0x06,       //         Input (Data, Variable, Relative)
-            0xc0,             //     End Collection
-            0xc0,             // End Collection
+            0xa1, 0x02,                           //         Collection (Logical)
+            0x09, 0x38,                           //             Usage (Wheel)
+            0x15, 0x81,                           //             Logical Minimum (-127)
+            0x25, 0x7f,                           //             Logical Maximum (127)
+            0x75, 0x08,                           //             Report Size (8)
+            0x95, 0x01,                           //             Report Count (1)
+            0x81, 0x06,                           //             Input (Data, Variable, Relative)
+
+            0x05, 0x0C,                           //             Usage Page (Consumer)
+            0x0A, 0x38, 0x02,                     //             Usage (AC Pan)
+            0x15, 0x81,                           //             Logical Minimum (-127)
+            0x25, 0x7f,                           //             Logical Maximum (127)
+            0x75, 0x08,                           //             Report Size (8)
+            0x95, 0x01,                           //             Report Count (1)
+            0x81, 0x06,                           //             Input (Data, Variable, Relative)
+
+            0x85, 0x02,                           //             Report ID (2)
+            0x05, 0x01,                           //             Usage Page (Generic Desktop)
+            0x09, 0x48,                           //             Usage (Resolution Multiplier)
+            0x15, 0x00,                           //             Logical Minimum (0)
+            0x25, 0x01,                           //             Logical Maximum (1)
+            0x35, this.WheelResolutionMultiplier, //             Physical Minimum (WheelResolutionMultiplier)
+            0x45, this.WheelResolutionMultiplier, //             Physical Maximum (WheelResolutionMultiplier)
+            0x75, 0x02,                           //             Report Size (2)
+            0x95, 0x01,                           //             Report Count (1)
+            0xb1, 0x02,                           //             Feature (Data, Variable, Absolute)
+
+            0x35, 0x00,                           //             Physical Minimum (0)
+            0x45, 0x00,                           //             Physical Maximum (0)
+            0x75, 0x06,                           //             Report Size (6)
+            0x95, 0x01,                           //             Report Count (1)
+            0xb1, 0x01,                           //             Feature (Constant)
+            0xc0,                                 //         End Collection
+
+            0xc0,                                 //     End Collection
+            0xc0,                                 // End Collection
         ],
     );
 
     /** The size of an input report, in bytes. */
-    static readonly REPORT_SIZE = 5;
+    static readonly REPORT_SIZE = 6;
 
     /**
      * Writes a mouse report and reports whether the button state changed.
@@ -75,19 +116,33 @@ export class HidMouse {
         report: Uint8Array,
         prevReport: Uint8Array,
     ): boolean {
-        if (report.byteLength < HidMouse.REPORT_SIZE) {
+        if (report.byteLength < this.REPORT_SIZE) {
             throw new RangeError("Mouse report buffer is too small");
         }
-        if (prevReport.byteLength < HidMouse.REPORT_SIZE) {
+        if (prevReport.byteLength < this.REPORT_SIZE) {
             throw new RangeError("Previous mouse report buffer is too small");
         }
 
-        report[0] = state.buttons ?? 0;
-        report[1] = state.movementX ?? 0;
-        report[2] = state.movementY ?? 0;
-        report[3] = state.scrollY ?? 0;
-        report[4] = state.scrollX ?? 0;
-        return report[0] !== prevReport[0];
+        report[0] = this.InputReportId;
+
+        report[1] = state.buttons ?? 0;
+
+        report[2] = state.movementX ?? 0;
+        report[3] = state.movementY ?? 0;
+
+        const scrollY = (state.scrollY ?? 0) * this.WheelResolutionMultiplier;
+        if (scrollY < -127 || scrollY > 127) {
+            throw new RangeError("Scroll delta Y out of range");
+        }
+        report[4] = scrollY;
+
+        const scrollX = (state.scrollX ?? 0) * this.WheelResolutionMultiplier;
+        if (scrollX < -127 || scrollX > 127) {
+            throw new RangeError("Scroll delta X out of range");
+        }
+        report[5] = scrollX;
+
+        return report[1] !== prevReport[1];
     }
 
     /**
@@ -99,12 +154,12 @@ export class HidMouse {
     static serializeInputReport(
         state: Readonly<Partial<HidMouseState>>,
     ): Uint8Array<ArrayBuffer> {
-        const report = new Uint8Array(HidMouse.REPORT_SIZE);
-        HidMouse.writeInputReport(state, report, HidMouse.#emptyPreviousReport);
+        const report = new Uint8Array(this.REPORT_SIZE);
+        this.writeInputReport(state, report, this.#emptyPreviousReport);
         return report;
     }
 
-    static readonly #emptyPreviousReport = new Uint8Array(HidMouse.REPORT_SIZE);
+    static readonly #emptyPreviousReport = new Uint8Array(this.REPORT_SIZE);
 
     #state: HidMouseState = {
         buttons: 0,
@@ -137,6 +192,13 @@ export class HidMouse {
 
     /** Sets the scroll deltas for the next report. */
     setScrollDeltas(x: number, y: number) {
+        if (!Number.isFinite(x) || x < -1.27 || x > 1.27) {
+            throw new RangeError("Scroll delta X out of range");
+        }
+        if (!Number.isFinite(y) || y < -1.27 || y > 1.27) {
+            throw new RangeError("Scroll delta Y out of range");
+        }
+
         this.#state.scrollX = x;
         this.#state.scrollY = y;
     }
