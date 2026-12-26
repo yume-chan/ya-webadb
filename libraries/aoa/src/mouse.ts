@@ -130,13 +130,17 @@ export class HidMouse {
         report[2] = state.movementX ?? 0;
         report[3] = state.movementY ?? 0;
 
-        const scrollY = (state.scrollY ?? 0) * this.WheelResolutionMultiplier;
+        const scrollY = Math.round(
+            (state.scrollY ?? 0) * this.WheelResolutionMultiplier,
+        );
         if (scrollY < -127 || scrollY > 127) {
             throw new RangeError("Scroll delta Y out of range");
         }
         report[4] = scrollY;
 
-        const scrollX = (state.scrollX ?? 0) * this.WheelResolutionMultiplier;
+        const scrollX = Math.round(
+            (state.scrollX ?? 0) * this.WheelResolutionMultiplier,
+        );
         if (scrollX < -127 || scrollX > 127) {
             throw new RangeError("Scroll delta X out of range");
         }
