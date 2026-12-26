@@ -1,7 +1,9 @@
 import { HidReportType } from "./hid.js";
 
+const InputReportId = 1;
+
 // prettier-ignore
-const FINGER_DESCRIPTOR = [
+const FingerDescriptor = [
     0x05, 0x0d,       // Usage Page (Digitizers)
     0x09, 0x22,       // Usage (Finger)
     0xa1, 0x02,       // Collection (Logical)
@@ -41,23 +43,24 @@ const FINGER_DESCRIPTOR = [
 ] as const;
 
 // prettier-ignore
-const descriptorHead = [
-    0x05, 0x0d, // Usage Page (Digitizers)
-    0x09, 0x04, // Usage (Touch Screen)
-    0xa1, 0x01, // Collection (Application)
-    0x85, 0x01, //   Report ID (1)
-    0x09, 0x55, //   Usage (Contact Count Maximum)
-    0x15, 0x00, //   Logical Minimum (0)
-    0x25, 0x0a, //   Logical Maximum (10)
-    0x75, 0x08, //   Report Size (8)
-    0x95, 0x01, //   Report Count (1)
-    0xb1, 0x02, //   Feature (Data, Variable, Absolute)
-    0x09, 0x54, //   Usage (Contact Count)
-    0x15, 0x00, //   Logical Minimum (0)
-    0x25, 0x0a, //   Logical Maximum (10)
-    0x75, 0x08, //   Report Size (8)
-    0x95, 0x01, //   Report Count (1)
-    0x81, 0x02, //   Input (Data, Variable, Absolute)
+const DescriptorHead = [
+    0x05, 0x0d,          // Usage Page (Digitizers)
+    0x09, 0x04,          // Usage (Touch Screen)
+    0xa1, 0x01,          // Collection (Application)
+    0x85, InputReportId, //   Report ID (InputReportId)
+    0x09, 0x55,          //   Usage (Contact Count Maximum)
+    0x15, 0x00,          //   Logical Minimum (0)
+    0x25, 0x0a,          //   Logical Maximum (10)
+    0x75, 0x08,          //   Report Size (8)
+    0x95, 0x01,          //   Report Count (1)
+    0xb1, 0x02,          //   Feature (Data, Variable, Absolute)
+
+    0x09, 0x54,          //   Usage (Contact Count)
+    0x15, 0x00,          //   Logical Minimum (0)
+    0x25, 0x0a,          //   Logical Maximum (10)
+    0x75, 0x08,          //   Report Size (8)
+    0x95, 0x01,          //   Report Count (1)
+    0x81, 0x02,          //   Input (Data, Variable, Absolute)
 ] as const;
 
 /**
@@ -72,7 +75,7 @@ const descriptorHead = [
  * reports with the unnumbered report (ID 0).
  */
 // prettier-ignore
-const descriptorTail = [
+const Windows8DescriptorTail = [
     0x85, 0x02,       // Report ID (2)
     0x06, 0x00, 0xff, // Usage Page (Vendor-Defined 0xFF00)
     0x09, 0xc6,       // Usage (0xC6)
@@ -83,22 +86,30 @@ const descriptorTail = [
     0xb1, 0x02,       // Feature (Data, Variable, Absolute)
 ] as const;
 
-const descriptor = new Uint8Array(
-    descriptorHead.length +
-        FINGER_DESCRIPTOR.length * 10 +
-        descriptorTail.length +
-        1,
-);
-descriptor.set(descriptorHead, 0);
-
-let offset = descriptorHead.length;
-for (let index = 0; index < 10; index += 1) {
-    descriptor.set(FINGER_DESCRIPTOR, offset);
-    offset += FINGER_DESCRIPTOR.length;
+export class UnsupportedError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = "UnsupportedError";
+    }
 }
-descriptor.set(descriptorTail, offset);
-offset += descriptorTail.length;
-descriptor[offset] = 0xc0; // End Collection
+
+export interface HidTouchScreenDescriptorOptions {
+    /**
+     * Whether to declare the Microsoft vendor feature that enables Touch Valid
+     * and marks the device as Windows 8 certified in Linux, allowing `cancel()`
+     * to reject unintended touches.
+     *
+     * Defaults to `false`, which emulates a normal touchscreen. Windows 8
+     * certified touchscreens must send an input report at least every 100 ms
+     * even when no contact changed: Linux's `hid-multitouch` driver enforces
+     * that for `HID_GROUP_MULTITOUCH_WIN_8` devices and releases every contact
+     * when no report arrives for 100 ms (`MT_QUIRK_STICKY_FINGERS`). On an
+     * unstable connection such as wireless or remote, network jitter can delay
+     * reports past that timeout and cause pointers to be repeatedly released
+     * and pressed, so only enable it when Touch Valid is needed.
+     */
+    supportsCancel?: boolean;
+}
 
 /**
  * A touchscreen slot.
@@ -129,14 +140,46 @@ export type HidTouchScreenState = readonly (HidTouchScreenFinger | undefined)[];
  * Platform-independent state and reports for a ten-point HID touchscreen.
  */
 export class HidTouchScreen {
-    /** The HID report descriptor for the ten-point touchscreen. */
-    static readonly DESCRIPTOR = descriptor;
+    /**
+     * Gets the HID report descriptor for the ten-point touchscreen.
+     *
+     * @param options Descriptor options.
+     * @returns The HID report descriptor.
+     */
+    static getDescriptor(
+        options: HidTouchScreenDescriptorOptions = {},
+    ): Uint8Array<ArrayBuffer> {
+        const { supportsCancel = false } = options;
+        const tail = supportsCancel ? Windows8DescriptorTail : [];
+
+        const descriptor = new Uint8Array(
+            DescriptorHead.length +
+                FingerDescriptor.length * HidTouchScreen.CONTACT_COUNT +
+                tail.length +
+                1,
+        );
+
+        descriptor.set(DescriptorHead, 0);
+
+        let offset = DescriptorHead.length;
+        for (let index = 0; index < HidTouchScreen.CONTACT_COUNT; index += 1) {
+            descriptor.set(FingerDescriptor, offset);
+            offset += FingerDescriptor.length;
+        }
+
+        descriptor.set(tail, offset);
+        offset += tail.length;
+
+        descriptor[offset] = 0xc0; // End Collection
+        return descriptor;
+    }
+
     /** Report ID of the touchscreen input and contact-count feature reports. */
-    static readonly REPORT_ID = 1;
+    static readonly REPORT_ID = InputReportId;
     /** Maximum simultaneous contacts supported by the report. */
     static readonly CONTACT_COUNT = 10;
     /** The size of an input report, in bytes, including the report ID. */
-    static readonly REPORT_SIZE = 2 + 6 * HidTouchScreen.CONTACT_COUNT;
+    static readonly REPORT_SIZE = 2 + 6 * this.CONTACT_COUNT;
     /** Maximum coordinate value accepted by the descriptor. */
     static readonly MAX_COORDINATE = 0x7fff;
 
@@ -185,10 +228,10 @@ export class HidTouchScreen {
                 "Previous touchscreen report buffer is too small",
             );
         }
+
         report.fill(0, 0, HidTouchScreen.REPORT_SIZE);
-        // Byte 0 is the report ID, byte 1 the contact count, then one 6-byte
-        // record per reported contact.
         report[0] = HidTouchScreen.REPORT_ID;
+
         let reportCount = 0;
         let offset = 2;
         for (
@@ -249,6 +292,7 @@ export class HidTouchScreen {
         HidTouchScreen.REPORT_SIZE,
     );
 
+    #options: HidTouchScreenDescriptorOptions;
     #slots: (HidTouchScreenFinger | undefined)[] = Array.from(
         { length: HidTouchScreen.CONTACT_COUNT },
         () => undefined,
@@ -256,6 +300,19 @@ export class HidTouchScreen {
     #ids = new Map<unknown, number>();
     #pending = new Map<unknown, { x: number; y: number }>();
     #pendingLift = new Set<number>();
+
+    constructor(options: HidTouchScreenDescriptorOptions = {}) {
+        this.#options = { ...options };
+    }
+
+    /**
+     * Gets the HID report descriptor configured for this touchscreen.
+     *
+     * @returns The HID report descriptor.
+     */
+    getDescriptor(): Uint8Array<ArrayBuffer> {
+        return HidTouchScreen.getDescriptor(this.#options);
+    }
 
     /** Whether contacts are waiting for a slot. */
     get hasPendingContacts(): boolean {
@@ -368,8 +425,17 @@ export class HidTouchScreen {
      * a report.
      *
      * Returns `true` when a report is required to carry the contact.
+     *
+     * @throws An {@link UnsupportedError} when the touchscreen was not created
+     * with `supportsCancel: true`.
      */
     cancel(id: unknown): boolean {
+        if (!this.#options.supportsCancel) {
+            throw new UnsupportedError(
+                "Touchscreen contact cancellation is not supported",
+            );
+        }
+
         const slot = this.#ids.get(id);
         if (slot !== undefined) {
             const finger = this.#slots[slot];
