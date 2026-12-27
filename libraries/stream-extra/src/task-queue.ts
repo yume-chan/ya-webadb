@@ -1,29 +1,33 @@
 import type { MaybePromise, MaybePromiseLike } from "@yume-chan/async";
 import { isPromiseLike, suppressUnhandledRejection } from "@yume-chan/async";
+import { AbortController, type AbortSignal } from "./global/abort-signal.js";
 
 export class TaskQueue {
-    #ready: PromiseLike<unknown> | undefined;
-    #disposed = false;
+    #ready: Promise<unknown> | undefined;
+    #abortController = new AbortController();
 
     enqueue<T extends MaybePromiseLike<unknown>>(
-        task: () => T,
+        task: (signal: AbortSignal) => T,
         bail?: boolean,
     ): T;
-    enqueue<T>(task: () => T, bail?: boolean): MaybePromise<T>;
     enqueue<T>(
-        task: () => MaybePromiseLike<T>,
+        task: (signal: AbortSignal) => T,
+        bail?: boolean,
+    ): MaybePromise<T>;
+    enqueue<T>(
+        task: (signal: AbortSignal) => MaybePromiseLike<T>,
         bail = false,
     ): MaybePromiseLike<T> {
-        if (this.#disposed) {
+        if (this.#abortController.signal.aborted) {
             throw new Error("TaskQueue is disposed");
         }
 
         if (!this.#ready) {
             // Init state or all previous tasks are synchronous
             try {
-                const result = task();
+                const result = task(this.#abortController.signal);
                 if (isPromiseLike(result)) {
-                    this.#ready = result.then(
+                    this.#ready = Promise.resolve(result).then(
                         () => {},
                         (e) => {
                             if (bail) {
@@ -34,6 +38,8 @@ export class TaskQueue {
                 }
                 return result;
             } catch (e) {
+                // Synchronous error handling
+                // doesn't need to check abort signal because state can't be changed
                 if (bail) {
                     // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
                     const promise = Promise.reject(e);
@@ -45,24 +51,25 @@ export class TaskQueue {
         }
 
         const result = this.#ready.then(() => {
-            if (this.#disposed) {
+            if (this.#abortController.signal.aborted) {
                 throw new Error("TaskQueue is disposed");
             }
 
-            return task();
+            return task(this.#abortController.signal);
         });
-        this.#ready = result.then(
+        this.#ready = Promise.resolve(result).then(
             () => {},
             (e) => {
-                if (bail || this.#disposed) {
+                if (bail || this.#abortController.signal.aborted) {
                     throw e;
                 }
             },
         );
+        suppressUnhandledRejection(this.#ready);
         return result;
     }
 
     dispose() {
-        this.#disposed = true;
+        this.#abortController.abort();
     }
 }
