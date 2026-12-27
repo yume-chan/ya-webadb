@@ -1,33 +1,26 @@
-/**
- * The current button and relative-motion state used to produce a mouse report.
- */
-export interface HidMouseState {
-    /** Bit mask of currently pressed mouse buttons. */
-    buttons: number;
-    /** Relative horizontal movement since the last report. */
-    movementX: number;
-    /** Relative vertical movement since the last report. */
-    movementY: number;
-    /**
-     * Horizontal scroll delta since the last report, in mouse wheel notches.
-     *
-     * Must be in the range [-1.27, 1.27], inclusive.
-     * Fractional values are allowed and send to the device using high-resolution mode.
-     */
-    scrollX: number;
-    /**
-     * Vertical scroll delta since the last report, in mouse wheel notches.
-     *
-     * Must be in the range [-1.27, 1.27], inclusive.
-     * Fractional values are allowed and send to the device using high-resolution mode.
-     */
-    scrollY: number;
+import { HidReportType } from "./hid.js";
+
+function accumulateScroll(
+    remainder: number,
+    delta: number,
+): [whole: number, remainder: number] {
+    if (delta === 0) {
+        return [0, remainder];
+    }
+    if (remainder !== 0 && Math.sign(remainder) !== Math.sign(delta)) {
+        remainder = 0;
+    }
+    const total = remainder + delta;
+    const whole = Math.trunc(total);
+    return [whole, total - whole];
 }
 
 export class HidMouse {
     static readonly WheelResolutionMultiplier = 100;
 
     static readonly InputReportId = 1;
+
+    static readonly FeatureReportId = 2;
 
     /** The HID report descriptor for a five-button relative mouse. */
     static readonly DESCRIPTOR = new Uint8Array(
@@ -77,12 +70,12 @@ export class HidMouse {
             0x95, 0x01,                           //             Report Count (1)
             0x81, 0x06,                           //             Input (Data, Variable, Relative)
 
-            0x85, 0x02,                           //             Report ID (2)
+            0x85, this.FeatureReportId,           //             Report ID (FeatureReportId)
             0x05, 0x01,                           //             Usage Page (Generic Desktop)
             0x09, 0x48,                           //             Usage (Resolution Multiplier)
             0x15, 0x00,                           //             Logical Minimum (0)
             0x25, 0x01,                           //             Logical Maximum (1)
-            0x35, this.WheelResolutionMultiplier, //             Physical Minimum (WheelResolutionMultiplier)
+            0x35, 0x01,                           //             Physical Minimum (1)
             0x45, this.WheelResolutionMultiplier, //             Physical Maximum (WheelResolutionMultiplier)
             0x75, 0x02,                           //             Report Size (2)
             0x95, 0x01,                           //             Report Count (1)
@@ -103,98 +96,100 @@ export class HidMouse {
     /** The size of an input report, in bytes. */
     static readonly REPORT_SIZE = 6;
 
+    /** Bit mask of currently pressed mouse buttons. */
+    #buttons = 0;
+    /** Relative horizontal movement since the last report. */
+    #movementX = 0;
+    /** Relative vertical movement since the last report. */
+    #movementY = 0;
     /**
-     * Writes a mouse report and reports whether the button state changed.
+     * Horizontal scroll delta since the last report, in mouse wheel notches.
      *
-     * @param state The mouse state to serialize.
-     * @param report The destination buffer.
-     * @param prevReport The previous report used to classify update priority.
-     * @returns `true` when a mouse button changed; movement and scrolling are lower priority.
+     * Must be in the range [-1.27, 1.27], inclusive.
+     * Fractions are sent using high-resolution mode when the host enables it,
+     * or accumulated until a whole notch is reached otherwise.
      */
-    static writeInputReport(
-        state: Readonly<Partial<HidMouseState>>,
-        report: Uint8Array,
-        prevReport: Uint8Array,
+    #scrollX = 0;
+    /**
+     * Vertical scroll delta since the last report, in mouse wheel notches.
+     *
+     * Must be in the range [-1.27, 1.27], inclusive.
+     * Fractions are sent using high-resolution mode when the host enables it,
+     * or accumulated until a whole notch is reached otherwise.
+     */
+    #scrollY = 0;
+
+    /** Whether the host enabled high-resolution scrolling. */
+    #highResolution = false;
+
+    /** Fractional scroll notches accumulated while high-resolution mode is off. */
+    #scrollRemainderX = 0;
+    #scrollRemainderY = 0;
+
+    /**
+     * Handles a feature report set by the host.
+     *
+     * High-resolution scrolling is only enabled after the host explicitly sets
+     * the Resolution Multiplier feature report to `1`.
+     *
+     * @param reportType The HID report type.
+     * @param reportNumber The HID report number.
+     * @param data The report data, including the report ID for numbered reports.
+     * @returns `true` when the report was recognized and accepted.
+     */
+    onSetReport(
+        reportType: number,
+        reportNumber: number,
+        data: Uint8Array,
     ): boolean {
-        if (report.byteLength < this.REPORT_SIZE) {
-            throw new RangeError("Mouse report buffer is too small");
+        if (
+            reportType !== HidReportType.Feature ||
+            reportNumber !== HidMouse.FeatureReportId
+        ) {
+            return false;
         }
-        if (prevReport.byteLength < this.REPORT_SIZE) {
-            throw new RangeError("Previous mouse report buffer is too small");
+
+        let value: number | undefined;
+        if (data.length >= 2 && data[0] === HidMouse.FeatureReportId) {
+            value = data[1];
+        } else if (data.length === 1) {
+            value = data[0];
+        }
+        if (value !== 0 && value !== 1) {
+            return false;
         }
 
-        report[0] = this.InputReportId;
-
-        report[1] = state.buttons ?? 0;
-
-        report[2] = state.movementX ?? 0;
-        report[3] = state.movementY ?? 0;
-
-        const scrollY = Math.round(
-            (state.scrollY ?? 0) * this.WheelResolutionMultiplier,
-        );
-        if (scrollY < -127 || scrollY > 127) {
-            throw new RangeError("Scroll delta Y out of range");
+        const highResolution = value === 1;
+        if (highResolution !== this.#highResolution) {
+            this.#highResolution = highResolution;
+            this.#scrollRemainderX = 0;
+            this.#scrollRemainderY = 0;
         }
-        report[4] = scrollY;
-
-        const scrollX = Math.round(
-            (state.scrollX ?? 0) * this.WheelResolutionMultiplier,
-        );
-        if (scrollX < -127 || scrollX > 127) {
-            throw new RangeError("Scroll delta X out of range");
-        }
-        report[5] = scrollX;
-
-        return report[1] !== prevReport[1];
+        return true;
     }
-
-    /**
-     * Creates a new buffer containing a mouse report.
-     *
-     * @param state The mouse state to serialize.
-     * @returns The serialized report.
-     */
-    static serializeInputReport(
-        state: Readonly<Partial<HidMouseState>>,
-    ): Uint8Array<ArrayBuffer> {
-        const report = new Uint8Array(this.REPORT_SIZE);
-        this.writeInputReport(state, report, this.#emptyPreviousReport);
-        return report;
-    }
-
-    static readonly #emptyPreviousReport = new Uint8Array(this.REPORT_SIZE);
-
-    #state: HidMouseState = {
-        buttons: 0,
-        movementX: 0,
-        movementY: 0,
-        scrollX: 0,
-        scrollY: 0,
-    };
 
     /** Replaces the currently pressed-button bit mask. */
     setButtons(buttons: number) {
-        this.#state.buttons = buttons;
+        this.#buttons = buttons;
     }
 
     /** Marks the buttons in `buttonMask` as pressed. */
     down(buttonMask: number) {
-        this.#state.buttons |= buttonMask;
+        this.#buttons |= buttonMask;
     }
 
     /** Marks the buttons in `buttonMask` as released. */
     up(buttonMask: number) {
-        this.#state.buttons &= ~buttonMask;
+        this.#buttons &= ~buttonMask;
     }
 
     /** Sets the relative movement deltas for the next report. */
     setMovementDeltas(x: number, y: number) {
-        this.#state.movementX = x;
-        this.#state.movementY = y;
+        this.#movementX = x;
+        this.#movementY = y;
     }
 
-    /** Sets the scroll deltas for the next report. */
+    /** Sets the scroll deltas for the next report, in mouse wheel notches. */
     setScrollDeltas(x: number, y: number) {
         if (!Number.isFinite(x) || x < -1.27 || x > 1.27) {
             throw new RangeError("Scroll delta X out of range");
@@ -203,16 +198,19 @@ export class HidMouse {
             throw new RangeError("Scroll delta Y out of range");
         }
 
-        this.#state.scrollX = x;
-        this.#state.scrollY = y;
+        this.#scrollX = x;
+        this.#scrollY = y;
     }
 
-    /** Clears movement and scroll deltas without changing button state. */
+    /**
+     * Clears pending movement and scroll deltas without changing button state
+     * or accumulated fractional scroll.
+     */
     resetDeltas() {
-        this.#state.movementX = 0;
-        this.#state.movementY = 0;
-        this.#state.scrollX = 0;
-        this.#state.scrollY = 0;
+        this.#movementX = 0;
+        this.#movementY = 0;
+        this.#scrollX = 0;
+        this.#scrollY = 0;
     }
 
     /**
@@ -220,14 +218,66 @@ export class HidMouse {
      *
      * @param report The destination buffer.
      * @param prevReport The previous report used to classify update priority.
-     * @returns `true` when a mouse button changed.
+     * @returns `true` when a mouse button changed; movement and scrolling are lower priority.
      */
     writeInputReport(report: Uint8Array, prevReport: Uint8Array): boolean {
-        return HidMouse.writeInputReport(this.#state, report, prevReport);
+        if (report.byteLength < HidMouse.REPORT_SIZE) {
+            throw new RangeError("Mouse report buffer is too small");
+        }
+        if (prevReport.byteLength < HidMouse.REPORT_SIZE) {
+            throw new RangeError("Previous mouse report buffer is too small");
+        }
+
+        report[0] = HidMouse.InputReportId;
+        report[1] = this.#buttons;
+        report[2] = this.#movementX;
+        report[3] = this.#movementY;
+
+        let scrollX: number;
+        let scrollY: number;
+        if (this.#highResolution) {
+            scrollY = Math.round(
+                this.#scrollY * HidMouse.WheelResolutionMultiplier,
+            );
+            scrollX = Math.round(
+                this.#scrollX * HidMouse.WheelResolutionMultiplier,
+            );
+            if (scrollY < -127 || scrollY > 127) {
+                throw new RangeError("Scroll delta Y out of range");
+            }
+            if (scrollX < -127 || scrollX > 127) {
+                throw new RangeError("Scroll delta X out of range");
+            }
+        } else {
+            const [reportScrollY, remainderY] = accumulateScroll(
+                this.#scrollRemainderY,
+                this.#scrollY,
+            );
+            const [reportScrollX, remainderX] = accumulateScroll(
+                this.#scrollRemainderX,
+                this.#scrollX,
+            );
+            scrollY = reportScrollY;
+            scrollX = reportScrollX;
+            if (scrollY < -127 || scrollY > 127) {
+                throw new RangeError("Scroll delta Y out of range");
+            }
+            if (scrollX < -127 || scrollX > 127) {
+                throw new RangeError("Scroll delta X out of range");
+            }
+            this.#scrollRemainderY = remainderY;
+            this.#scrollRemainderX = remainderX;
+        }
+        report[4] = scrollY;
+        report[5] = scrollX;
+
+        return report[1] !== prevReport[1];
     }
 
     /** Creates a new buffer containing the current mouse report. */
     serializeInputReport(): Uint8Array<ArrayBuffer> {
-        return HidMouse.serializeInputReport(this.#state);
+        const report = new Uint8Array(HidMouse.REPORT_SIZE);
+        this.writeInputReport(report, new Uint8Array(HidMouse.REPORT_SIZE));
+        return report;
     }
 }
