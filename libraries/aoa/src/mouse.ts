@@ -162,8 +162,7 @@ export class HidMouse {
         const highResolution = value === 1;
         if (highResolution !== this.#highResolution) {
             this.#highResolution = highResolution;
-            this.#scrollRemainderX = 0;
-            this.#scrollRemainderY = 0;
+            this.resetScrollRemainders();
         }
         return true;
     }
@@ -211,6 +210,12 @@ export class HidMouse {
         this.#movementY = 0;
         this.#scrollX = 0;
         this.#scrollY = 0;
+    }
+
+    /** Clears accumulated fractional scroll remainders. */
+    resetScrollRemainders() {
+        this.#scrollRemainderX = 0;
+        this.#scrollRemainderY = 0;
     }
 
     /**
