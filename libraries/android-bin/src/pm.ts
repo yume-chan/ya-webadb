@@ -136,6 +136,12 @@ const UninstallOptionsMap: Record<
     splitNames: "",
 };
 
+const InstallExistingOptionsMap: Partial<
+    Record<keyof PackageManager.InstallExistingOptions, string>
+> = {
+    user: "--user",
+};
+
 const ResolveActivityOptionsMap: Partial<
     Record<keyof PackageManager.ResolveActivityOptions, string>
 > = {
@@ -505,6 +511,31 @@ export class PackageManager {
         }
     }
 
+    /**
+     * Restores a previously uninstalled package without reinstalling its APK
+     * (`pm install-existing`).
+     */
+    async installExisting(
+        packageName: string,
+        options?: Optional<PackageManager.InstallExistingOptions>,
+    ): Promise<void> {
+        const args = buildCommand(
+            [PackageManager.ServiceName, "install-existing"],
+            options,
+            InstallExistingOptionsMap,
+        );
+        args.push(packageName);
+
+        // `cmd package install-existing` requires Android 8 (API level 26) or higher.
+        const output = await this.#spawn(args, 26)
+            .wait()
+            .toString()
+            .then((output) => output.trim());
+        if (!output.includes("installed for user")) {
+            throw new Error(output);
+        }
+    }
+
     async #setEnabledSetting(
         command: "disable-user" | "enable",
         packageName: string,
@@ -754,6 +785,10 @@ export namespace PackageManager {
     }
 
     export interface SetEnabledSettingOptions {
+        user: SingleUser;
+    }
+
+    export interface InstallExistingOptions {
         user: SingleUser;
     }
 
