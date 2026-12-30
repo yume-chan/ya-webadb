@@ -23,4 +23,32 @@ describe("StringFormat", () => {
             assert.throws(() => p.digits().parse(reader), digitsError);
         });
     });
+
+    describe("sequence", () => {
+        it("should include unnamed parts when stringifying", () => {
+            const format = p.sequence(
+                { name: "a", format: p.digits() },
+                p.literal("x"),
+                { name: "b", format: p.digits() },
+            );
+            assert.strictEqual(format.stringify({ a: 1, b: 2 }), "1x2");
+        });
+    });
+
+    describe("union", () => {
+        const format = p.union(p.literal("a"), p.literal("b"), p.digits());
+
+        it("should stringify with the format that matches the value", () => {
+            assert.strictEqual(format.stringify("a"), "a");
+            assert.strictEqual(format.stringify("b"), "b");
+            assert.strictEqual(format.stringify(12), "12");
+        });
+
+        it("should throw if no format matches", () => {
+            assert.throws(
+                () => format.stringify("c" as "a"),
+                /No format matches/,
+            );
+        });
+    });
 });
