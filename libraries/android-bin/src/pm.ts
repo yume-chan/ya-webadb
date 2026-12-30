@@ -4,14 +4,14 @@
 // cspell:ignore versioncode
 // cspell:ignore dexopt
 
-import type { Adb } from "@yume-chan/adb";
+import type {
+    Adb,
+    AdbNoneProtocolSpawner,
+    AdbShellProtocolSpawner,
+} from "@yume-chan/adb";
 import { escapeArg } from "@yume-chan/adb";
 import type { MaybeConsumable, ReadableStream } from "@yume-chan/stream-extra";
-import {
-    ConcatStringStream,
-    SplitStringStream,
-    TextDecoderStream,
-} from "@yume-chan/stream-extra";
+import { SplitStringStream, TextDecoderStream } from "@yume-chan/stream-extra";
 
 import { Cmd } from "./cmd/index.js";
 import type { Intent } from "./intent.js";
@@ -108,6 +108,12 @@ const InstallOptionsDefinitions = {
     ),
 } as const;
 
+const InstallExistingOptionsDefinitions = {
+    user: option<SingleUser>("--user"),
+    wait: option<boolean>("--wait", 29),
+    restrictPermissions: option<boolean>("--restrict-permissions", 29),
+} as const;
+
 const ListPackagesOptionsMap: Record<
     keyof PackageManager.ListPackagesOptions,
     string
@@ -136,12 +142,6 @@ const UninstallOptionsMap: Record<
     splitNames: "",
 };
 
-const InstallExistingOptionsMap: Partial<
-    Record<keyof PackageManager.InstallExistingOptions, string>
-> = {
-    user: "--user",
-};
-
 const ResolveActivityOptionsMap: Partial<
     Record<keyof PackageManager.ResolveActivityOptions, string>
 > = {
@@ -154,30 +154,16 @@ const SetEnabledSettingOptionsMap: Partial<
     user: "--user",
 };
 
-function buildInstallCommand(
-    command: string,
-    options: PackageManager.InstallOptions | undefined,
+function buildCommandLineWithDefinitions<T>(
+    subCommand: string,
+    options: Partial<T> | undefined,
+    definitions: Partial<Record<keyof T, OptionDefinition<unknown>>>,
     apiLevel: number | undefined,
 ): string[] {
-    const args = [PackageManager.ServiceName, command];
-
-    if (!options?.skipExisting) {
-        /*
-         * | behavior             | previous version     | modern version       |
-         * | -------------------- | -------------------- | -------------------- |
-         * | replace existing app | requires `-r`        | default behavior [1] |
-         * | skip existing app    | default behavior [2] | requires `-R`        |
-         *
-         * [1]: `-r` recognized but ignored
-         * [2]: `-R` not recognized but ignored
-         *
-         * So add `-r` when `skipExisting` is `false` for compatibility.
-         */
-        args.push("-r");
-    }
+    const commandLine = [PackageManager.ServiceName, subCommand];
 
     if (!options) {
-        return args;
+        return commandLine;
     }
 
     for (const [key, value] of Object.entries(options)) {
@@ -185,16 +171,16 @@ function buildInstallCommand(
             continue;
         }
 
-        const option =
-            InstallOptionsDefinitions[
-                key as keyof PackageManager.InstallOptions
-            ];
-
+        const option = definitions[key as keyof T];
         if (option === undefined) {
+            // Ignore unknown options like most JS and DOM APIs.
+            // TypeScript checker can prevent most of these cases
             continue;
         }
 
         if (apiLevel !== undefined) {
+            // Ignore unsupported options for ease of use.
+            // Callers can check API level themselves for more advanced handling if needed.
             if (
                 option.minApiLevel !== undefined &&
                 apiLevel < option.minApiLevel
@@ -212,14 +198,14 @@ function buildInstallCommand(
         switch (typeof value) {
             case "boolean":
                 if (value) {
-                    args.push(option.name);
+                    commandLine.push(option.name);
                 }
                 break;
             case "number":
-                args.push(option.name, value.toString());
+                commandLine.push(option.name, value.toString());
                 break;
             case "string":
-                args.push(option.name, value);
+                commandLine.push(option.name, value);
                 break;
             default:
                 throw new Error(
@@ -228,115 +214,65 @@ function buildInstallCommand(
         }
     }
 
-    return args;
+    return commandLine;
 }
+
+function buildInstallCommandLine(
+    subCommand: string,
+    options: PackageManager.InstallOptions | undefined,
+    apiLevel: number | undefined,
+): string[] {
+    const commandLine = buildCommandLineWithDefinitions(
+        subCommand,
+        options,
+        InstallOptionsDefinitions,
+        apiLevel,
+    );
+
+    if (!options?.skipExisting) {
+        /*
+         * | behavior             | previous version     | modern version       |
+         * | -------------------- | -------------------- | -------------------- |
+         * | replace existing app | requires `-r`        | default behavior [1] |
+         * | skip existing app    | default behavior [2] | requires `-R`        |
+         *
+         * [1]: `-r` recognized but ignored
+         * [2]: `-R` not recognized but ignored
+         *
+         * So adding `-r` when `skipExisting` is `false` works across all versions.
+         */
+        commandLine.push("-r");
+    }
+
+    return commandLine;
+}
+
+function escapeRegExp(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+type SpawnedProcess =
+    | {
+          shellProtocol: true;
+          process: ReturnType<AdbShellProtocolSpawner>;
+      }
+    | {
+          shellProtocol: false;
+          process: ReturnType<AdbNoneProtocolSpawner>;
+      };
 
 export class PackageManager {
     static readonly ServiceName = "package";
     static readonly CommandName = "pm";
 
-    readonly #adb: Adb;
-    readonly #apiLevel: number | undefined;
-    readonly #cmd: Cmd.NoneProtocolService;
-
-    constructor(adb: Adb, apiLevel?: number) {
-        this.#adb = adb;
-        this.#apiLevel = apiLevel;
-        this.#cmd = Cmd.createNoneProtocol(adb, PackageManager.CommandName);
-    }
-
-    /**
-     * Install the apk file.
-     *
-     * @param apks Path to the apk file. It must exist on the device. On Android 10 and lower, only one apk can be specified.
-     */
-    async install(
-        apks: readonly string[],
-        options?: PackageManager.InstallOptions,
-    ): Promise<void> {
-        const command = buildInstallCommand("install", options, this.#apiLevel);
-
-        command[0] = PackageManager.CommandName;
-
-        // WIP: old version of pm doesn't support multiple apks
-        for (const apk of apks) {
-            command.push(apk);
-        }
-
-        // Starting from Android 7, `pm` becomes a wrapper to `cmd package`.
-        // The benefit of `cmd package` is it starts faster than the old `pm`,
-        // because it connects to the already running `system` process,
-        // instead of initializing all system components from scratch.
-        //
-        // But `cmd` executable can't read files in `/data/local/tmp`
-        // (and many other places) due to SELinux policies,
-        // so installing from files must still use `pm`.
-        // (the starting executable file decides which SELinux policies to apply)
-        const output = await this.#adb.subprocess.noneProtocol
-            .spawn(command.map(escapeArg))
-            .wait()
-            .toString()
-            .then((output) => output.trim());
-
-        if (output !== "Success") {
-            throw new Error(output);
-        }
-    }
-
-    async pushAndInstallStream(
-        stream: ReadableStream<MaybeConsumable<Uint8Array>>,
-        options?: PackageManager.InstallOptions,
-    ): Promise<void> {
-        const fileName = Math.random().toString().substring(2);
-        const filePath = `/data/local/tmp/${fileName}.apk`;
-
-        await this.#adb.sync.write({
-            path: filePath,
-            readable: stream,
-        });
-
-        try {
-            await this.install([filePath], options);
-        } finally {
-            await this.#adb.rm(filePath);
-        }
-    }
-
-    async installStream(
-        size: number | bigint,
-        stream: ReadableStream<MaybeConsumable<Uint8Array>>,
-        options?: PackageManager.InstallOptions,
-    ): Promise<void> {
-        // Technically, support for `cmd` and streaming install are unrelated,
-        // but it's impossible to detect streaming install support without actually trying it.
-        // As they are both added in Android 7,
-        // assume `cmd` support also means streaming install support (and vice versa).
-        if (this.#cmd.mode === Cmd.Mode.Fallback) {
-            // Fall back to push file then install
-            await this.pushAndInstallStream(stream, options);
-            return;
-        }
-
-        const command = buildInstallCommand("install", options, this.#apiLevel);
-        command.push("-S", size.toString());
-        const process = await this.#cmd.spawn(command);
-
-        const output = process.output
-            .pipeThrough(new TextDecoderStream())
-            .pipeThrough(new ConcatStringStream())
-            .then((output) => output.trim());
-
-        await Promise.all([
-            stream.pipeTo(process.stdin),
-            output.then((output) => {
-                if (output !== "Success") {
-                    throw new Error(output);
-                }
-            }),
-        ]);
-    }
-
     static readonly PackageListItemPrefix = "package:";
+
+    static consumePrefix(line: string, prefix: string) {
+        if (line.startsWith(prefix)) {
+            return line.substring(prefix.length);
+        }
+        return undefined;
+    }
 
     static parsePackageListItem(line: string): PackageManager.PackageInfo {
         line = line.substring(PackageManager.PackageListItemPrefix.length);
@@ -389,50 +325,214 @@ export class PackageManager {
         };
     }
 
+    readonly #adb: Adb;
+    readonly #apiLevel: number | undefined;
+    readonly #cmd: Cmd;
+
+    constructor(adb: Adb, apiLevel?: number) {
+        this.#adb = adb;
+        this.#apiLevel = apiLevel;
+        this.#cmd = new Cmd(adb, PackageManager.CommandName);
+    }
+
+    #spawnPm(commandLine: string[]): SpawnedProcess {
+        commandLine[0] = PackageManager.CommandName;
+
+        const shellProtocol = this.#adb.subprocess.shellProtocol;
+        if (shellProtocol) {
+            return {
+                shellProtocol: true,
+                process: shellProtocol.spawn(commandLine.map(escapeArg)),
+            };
+        }
+
+        return {
+            shellProtocol: false,
+            process: this.#adb.subprocess.noneProtocol.spawn(
+                commandLine.map(escapeArg),
+            ),
+        };
+    }
+
+    /**
+     * Chooses whether to use `pm` or `cmd` based on the API level.
+     * @param commandLine The command and args for `cmd`
+     * @param cmdApiLevel The minimal API level to use `cmd`
+     * @returns The spawned process
+     */
+    #spawn(commandLine: string[], cmdApiLevel?: number): SpawnedProcess {
+        // For compatibility, if `#apiLevel` is not set, always use `pm`
+        if (
+            cmdApiLevel !== undefined &&
+            (this.#apiLevel === undefined || this.#apiLevel < cmdApiLevel)
+        ) {
+            return this.#spawnPm(commandLine);
+        }
+
+        const shellProtocol = this.#cmd.shellProtocol;
+        if (shellProtocol) {
+            return {
+                shellProtocol: true,
+                process: shellProtocol.spawn(commandLine),
+            };
+        }
+
+        return {
+            shellProtocol: false,
+            process: this.#cmd.noneProtocol!.spawn(commandLine),
+        };
+    }
+
+    async *splitLines(
+        spawned: SpawnedProcess,
+    ): AsyncGenerator<string, undefined, undefined> {
+        let stream: ReadableStream<Uint8Array>;
+        if (spawned.shellProtocol) {
+            stream = (await spawned.process).stdout;
+        } else {
+            stream = (await spawned.process).output;
+        }
+
+        const lines = stream
+            .pipeThrough(new TextDecoderStream())
+            .pipeThrough(new SplitStringStream("\n", { trim: true }));
+
+        yield* lines;
+    }
+
+    async #checkResult(
+        spawned: SpawnedProcess,
+        checkOutput?: (output: string) => boolean,
+        stdin?: ReadableStream<MaybeConsumable<Uint8Array>>,
+    ): Promise<string> {
+        const waitOptions = stdin ? { stdin } : undefined;
+
+        if (spawned.shellProtocol) {
+            const { stdout, stderr, exitCode } = await spawned.process
+                .wait(waitOptions)
+                .toString();
+            if (exitCode !== 0) {
+                const output = [stdout.trim(), stderr.trim()]
+                    .filter(Boolean)
+                    .join("\n");
+                throw new Error(output);
+            }
+            return stdout.trim();
+        }
+
+        const output = (
+            await spawned.process.wait(waitOptions).toString()
+        ).trim();
+        if (checkOutput && !checkOutput(output)) {
+            throw new Error(output);
+        }
+        return output;
+    }
+
+    /**
+     * Install the apk file.
+     *
+     * @param apks Path to the apk file. It must exist on the device. On Android 10 and lower, only one apk can be specified.
+     */
+    async install(
+        apks: readonly string[],
+        options?: PackageManager.InstallOptions,
+    ): Promise<void> {
+        const commandLine = buildInstallCommandLine(
+            "install",
+            options,
+            this.#apiLevel,
+        );
+
+        // WIP: old version of pm doesn't support multiple apks
+        for (const apk of apks) {
+            commandLine.push(apk);
+        }
+
+        // `cmd` can't access files in `/data/local/tmp`
+        // (and many other places) due to SELinux policies,
+        // so installing from files must still use `pm`.
+        await this.#checkResult(
+            this.#spawnPm(commandLine),
+            (output) => output === "Success",
+        );
+    }
+
+    async pushAndInstallStream(
+        stream: ReadableStream<MaybeConsumable<Uint8Array>>,
+        options?: PackageManager.InstallOptions,
+    ): Promise<void> {
+        const fileName = Math.random().toString().substring(2);
+        const filePath = `/data/local/tmp/${fileName}.apk`;
+
+        await this.#adb.sync.write({
+            path: filePath,
+            readable: stream,
+        });
+
+        try {
+            await this.install([filePath], options);
+        } finally {
+            await this.#adb.rm(filePath);
+        }
+    }
+
+    async installStream(
+        size: number | bigint,
+        stream: ReadableStream<MaybeConsumable<Uint8Array>>,
+        options?: PackageManager.InstallOptions,
+    ): Promise<void> {
+        // Streaming install was added in Android 7.
+        // First check API level,
+        // If not available, infer from `cmd` support (which was also added in Android 7).
+        if (
+            (this.#apiLevel !== undefined && this.#apiLevel < 24) ||
+            this.#cmd.noneProtocol!.mode === Cmd.Mode.Fallback
+        ) {
+            // Fall back to push file then install
+            await this.pushAndInstallStream(stream, options);
+            return;
+        }
+
+        const commandLine = buildInstallCommandLine(
+            "install",
+            options,
+            this.#apiLevel,
+        );
+        commandLine.push("-S", size.toString());
+
+        await this.#checkResult(
+            this.#spawn(commandLine),
+            (output) => output === "Success",
+            stream,
+        );
+    }
+
     async *listPackages(
         options?: Optional<PackageManager.ListPackagesOptions>,
     ): AsyncGenerator<PackageManager.PackageInfo, void, void> {
-        const command = buildCommand(
-            ["package", "list", "packages"],
+        const commandLine = buildCommand(
+            [PackageManager.ServiceName, "list", "packages"],
             options,
             ListPackagesOptionsMap,
         );
 
         if (options?.filter) {
-            command.push(options.filter);
+            commandLine.push(options.filter);
         }
 
-        const process = await this.#cmd.spawn(command);
+        for await (const line of this.splitLines(this.#spawn(commandLine))) {
+            const afterPrefix = PackageManager.consumePrefix(
+                line,
+                PackageManager.PackageListItemPrefix,
+            );
 
-        const output = process.output
-            .pipeThrough(new TextDecoderStream())
-            .pipeThrough(new SplitStringStream("\n", { trim: true }));
-
-        for await (const line of output) {
-            if (!line.startsWith(PackageManager.PackageListItemPrefix)) {
+            if (!afterPrefix) {
                 continue;
             }
 
-            yield PackageManager.parsePackageListItem(line);
+            yield PackageManager.parsePackageListItem(afterPrefix);
         }
-    }
-
-    /**
-     * Chooses whether to use `pm` or `cmd` based on the API level.
-     * @param command The command and args for `cmd`
-     * @param cmdApiLevel The minimal API level to use `cmd`
-     * @returns The spawned process
-     */
-    #spawn(command: string[], cmdApiLevel: number) {
-        // For compatibility, if `#apiLevel` is not set, always use `pm`
-        if (this.#apiLevel === undefined || this.#apiLevel < cmdApiLevel) {
-            command[0] = PackageManager.CommandName;
-            return this.#adb.subprocess.noneProtocol.spawn(
-                command.map(escapeArg),
-            );
-        }
-
-        return this.#cmd.spawn(command);
     }
 
     /**
@@ -452,32 +552,31 @@ export class PackageManager {
             user?: number | undefined;
         },
     ): Promise<string[]> {
-        // `pm path` and `pm -p` are the same,
+        // `pm path` and `pm -p` are similar,
         // but `pm path` allows an optional `--user` option.
-        const command = [PackageManager.ServiceName, "path"];
+        const commandLine = [PackageManager.ServiceName, "path"];
 
         if (options?.user !== undefined) {
-            command.push("--user", options.user.toString());
+            commandLine.push("--user", options.user.toString());
         }
 
-        command.push(packageName);
+        commandLine.push(packageName);
 
         // Android 7 and 8 support `cmd package` but not `cmd package path` command
-        const process = await this.#spawn(command, 28);
-
-        const lines = process.output
-            .pipeThrough(new TextDecoderStream())
-            .pipeThrough(new SplitStringStream("\n", { trim: true }));
+        const spawned = this.#spawn(commandLine, 28);
 
         const result: string[] = [];
-        for await (const line of lines) {
-            if (!line.startsWith(PackageManager.PackageListItemPrefix)) {
+        for await (const line of this.splitLines(spawned)) {
+            const afterPrefix = PackageManager.consumePrefix(
+                line,
+                PackageManager.PackageListItemPrefix,
+            );
+
+            if (!afterPrefix) {
                 continue;
             }
 
-            result.push(
-                line.substring(PackageManager.PackageListItemPrefix.length),
-            );
+            result.push(afterPrefix);
         }
 
         return result;
@@ -487,28 +586,24 @@ export class PackageManager {
         packageName: string,
         options?: Optional<PackageManager.UninstallOptions>,
     ): Promise<void> {
-        const command = buildCommand(
+        const commandLine = buildCommand(
             [PackageManager.ServiceName, "uninstall"],
             options,
             UninstallOptionsMap,
         );
 
-        command.push(packageName);
+        commandLine.push(packageName);
 
         if (options?.splitNames) {
             for (const splitName of options.splitNames) {
-                command.push(splitName);
+                commandLine.push(splitName);
             }
         }
 
-        const output = await this.#cmd
-            .spawn(command)
-            .wait()
-            .toString()
-            .then((output) => output.trim());
-        if (output !== "Success") {
-            throw new Error(output);
-        }
+        await this.#checkResult(
+            this.#spawn(commandLine),
+            (output) => output === "Success",
+        );
     }
 
     /**
@@ -519,21 +614,22 @@ export class PackageManager {
         packageName: string,
         options?: Optional<PackageManager.InstallExistingOptions>,
     ): Promise<void> {
-        const args = buildCommand(
-            [PackageManager.ServiceName, "install-existing"],
+        const commandLine = buildCommandLineWithDefinitions(
+            "install-existing",
             options,
-            InstallExistingOptionsMap,
+            InstallExistingOptionsDefinitions,
+            this.#apiLevel,
         );
-        args.push(packageName);
+        commandLine.push(packageName);
 
-        // `cmd package install-existing` requires Android 8 (API level 26) or higher.
-        const output = await this.#spawn(args, 26)
-            .wait()
-            .toString()
-            .then((output) => output.trim());
-        if (!output.includes("installed for user")) {
-            throw new Error(output);
-        }
+        // Android 7 supports `cmd package` but not `cmd package install-existing`
+        const spawned = this.#spawn(commandLine, 26);
+
+        await this.#checkResult(spawned, (output) =>
+            new RegExp(
+                `^Package ${escapeRegExp(packageName)} installed for user: .+$`,
+            ).test(output),
+        );
     }
 
     async #setEnabledSetting(
@@ -542,7 +638,7 @@ export class PackageManager {
         options?: Optional<PackageManager.SetEnabledSettingOptions>,
     ): Promise<void> {
         if (
-            this.#apiLevel &&
+            this.#apiLevel !== undefined &&
             this.#apiLevel < 28 &&
             typeof options?.user === "string"
         ) {
@@ -551,27 +647,24 @@ export class PackageManager {
             );
         }
 
-        const args = buildCommand(
+        const commandLine = buildCommand(
             [PackageManager.ServiceName, command],
             options,
             SetEnabledSettingOptionsMap,
         );
-        args.push(packageName);
+        commandLine.push(packageName);
 
-        // `cmd package enable` and `cmd package disable-user`
-        // requires Android 9 (API level 28) or higher
-        const output = await this.#spawn(args, 28)
-            .wait()
-            .toString()
-            .then((output) => output.trim());
+        // Android 7 and 8 support `cmd package`
+        // but not `cmd package enable` or `cmd package disable-user`
+        const spawned = this.#spawn(commandLine, 28);
 
-        const expected =
-            command === "enable"
-                ? "new state: enabled"
-                : "new state: disabled-user";
-        if (!output.includes(expected)) {
-            throw new Error(output);
-        }
+        await this.#checkResult(spawned, (output) => {
+            const expected =
+                command === "enable"
+                    ? "new state: enabled"
+                    : "new state: disabled-user";
+            return output.includes(expected);
+        });
     }
 
     /**
@@ -600,21 +693,17 @@ export class PackageManager {
     async resolveActivity(
         options: PackageManager.ResolveActivityOptions,
     ): Promise<string | undefined> {
-        const command = buildCommand(
+        const commandLine = buildCommand(
             [PackageManager.ServiceName, "resolve-activity", "--components"],
             options,
             ResolveActivityOptionsMap,
         );
 
         for (const arg of serializeIntent(options.intent)) {
-            command.push(arg);
+            commandLine.push(arg);
         }
 
-        const output = await this.#cmd
-            .spawn(command)
-            .wait()
-            .toString()
-            .then((output) => output.trim());
+        const output = await this.#checkResult(this.#spawn(commandLine));
 
         if (output === "No activity found") {
             return undefined;
@@ -636,17 +725,13 @@ export class PackageManager {
     async sessionCreate(
         options?: PackageManager.InstallOptions,
     ): Promise<number> {
-        const command = buildInstallCommand(
+        const commandLine = buildInstallCommandLine(
             "install-create",
             options,
             this.#apiLevel,
         );
 
-        const output = await this.#cmd
-            .spawn(command)
-            .wait()
-            .toString()
-            .then((output) => output.trim());
+        const output = await this.#checkResult(this.#spawn(commandLine));
 
         // The output format won't change to make it easier to parse
         // https://cs.android.com/android/platform/superproject/+/android-latest-release:frameworks/base/services/core/java/com/android/server/pm/PackageManagerShellCommand.java;l=1744;drc=e38fa24e5738513d721ec2d9fd2dd00f32e327c1
@@ -658,23 +743,12 @@ export class PackageManager {
         return Number.parseInt(match[1]!, 10);
     }
 
-    async checkResult(stream: ReadableStream<Uint8Array>) {
-        const output = await stream
-            .pipeThrough(new TextDecoderStream())
-            .pipeThrough(new ConcatStringStream())
-            .then((output) => output.trim());
-
-        if (!output.startsWith("Success")) {
-            throw new Error(output);
-        }
-    }
-
     async sessionAddSplit(
         sessionId: number,
         splitName: string,
         path: string,
     ): Promise<void> {
-        const command: string[] = [
+        const commandLine: string[] = [
             PackageManager.CommandName,
             "install-write",
             sessionId.toString(),
@@ -682,11 +756,10 @@ export class PackageManager {
             path,
         ];
 
-        // Similar to `install`, must use `adb.subprocess` so it can read `path`
-        const process = await this.#adb.subprocess.noneProtocol.spawn(
-            command.map(escapeArg),
+        // Similar to `install`, must use `pm` so it can read `path`
+        await this.#checkResult(this.#spawnPm(commandLine), (output) =>
+            output.startsWith("Success"),
         );
-        await this.checkResult(process.output);
     }
 
     async sessionAddSplitStream(
@@ -695,7 +768,7 @@ export class PackageManager {
         size: number | bigint,
         stream: ReadableStream<MaybeConsumable<Uint8Array>>,
     ): Promise<void> {
-        const command: string[] = [
+        const commandLine: string[] = [
             PackageManager.ServiceName,
             "install-write",
             "-S",
@@ -705,11 +778,11 @@ export class PackageManager {
             "-",
         ];
 
-        const process = await this.#cmd.spawn(command);
-        await Promise.all([
-            stream.pipeTo(process.stdin),
-            this.checkResult(process.output),
-        ]);
+        await this.#checkResult(
+            this.#spawn(commandLine),
+            (output) => output.startsWith("Success"),
+            stream,
+        );
     }
 
     /**
@@ -718,7 +791,7 @@ export class PackageManager {
      * @returns A `Promise` that resolves when the session is committed
      */
     async sessionCommit(sessionId: number): Promise<void> {
-        const command: string[] = [
+        const commandLine: string[] = [
             PackageManager.ServiceName,
             "install-commit",
             sessionId.toString(),
@@ -726,20 +799,21 @@ export class PackageManager {
 
         // Android 7 did support `cmd package install-commit` command,
         // but it wrote the "Success" message to an incorrect output stream,
-        // causing `checkResult` to fail with an empty message
-        const process = await this.#spawn(command, 26);
-
-        await this.checkResult(process.output);
+        // causing output matching to fail with an empty message
+        await this.#checkResult(this.#spawn(commandLine, 26), (output) =>
+            output.startsWith("Success"),
+        );
     }
 
     async sessionAbandon(sessionId: number): Promise<void> {
-        const command: string[] = [
+        const commandLine: string[] = [
             PackageManager.ServiceName,
             "install-abandon",
             sessionId.toString(),
         ];
-        const process = await this.#cmd.spawn(command);
-        await this.checkResult(process.output);
+        await this.#checkResult(this.#spawn(commandLine), (output) =>
+            output.startsWith("Success"),
+        );
     }
 }
 
@@ -790,6 +864,8 @@ export namespace PackageManager {
 
     export interface InstallExistingOptions {
         user: SingleUser;
+        wait: boolean;
+        restrictPermissions: boolean;
     }
 
     export interface ResolveActivityOptions {
