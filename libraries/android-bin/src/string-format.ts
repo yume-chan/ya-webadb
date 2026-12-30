@@ -53,7 +53,11 @@ export const p = {
             reader.position += value.length;
             return value;
         },
-        stringify() {
+        stringify(input) {
+            // `sequence` omits the value for unnamed parts
+            if (input !== undefined && input !== value) {
+                throw new Error(`Expected "${value}"`);
+            }
             return value;
         },
     }),
@@ -94,6 +98,7 @@ export const p = {
                     const result = format.stringify(value);
                     // Parse the result to make sure it is valid
                     format.parse({ value: result, position: 0 });
+                    return result;
                 } catch {
                     // ignore
                 }
@@ -177,6 +182,8 @@ export const p = {
                     result += part.format.stringify(
                         value[part.name as keyof typeof value],
                     );
+                } else {
+                    result += part.stringify(undefined);
                 }
             }
             return result;

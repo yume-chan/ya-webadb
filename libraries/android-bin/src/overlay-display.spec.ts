@@ -121,4 +121,29 @@ describe("OverlayDisplay", () => {
             );
         });
     });
+
+    describe("SETTING_FORMAT.stringify", () => {
+        const values = [
+            "1920x1080/320",
+            "1920x1080/320|3840x2160/640",
+            "1280x720/213;1920x1080/320",
+            "1920x1080/320,secure",
+            "1920x1080/320,own_content_only",
+            "1920x1080/320|3840x2160/640,secure,own_content_only,show_system_decorations;1280x720/213",
+        ];
+
+        for (const value of values) {
+            it(`should round trip ${value}`, () => {
+                assert.strictEqual(
+                    OverlayDisplay.SETTING_FORMAT.stringify(
+                        OverlayDisplay.SETTING_FORMAT.parse({
+                            value,
+                            position: 0,
+                        }),
+                    ),
+                    value,
+                );
+            });
+        }
+    });
 });
