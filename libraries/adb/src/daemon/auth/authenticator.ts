@@ -63,7 +63,7 @@ function sendPacket(
 }
 
 /**
- * Authenticates an `AdbDaemonConnection` using an `AdbDaemonAuthProcessor`.
+ * Authenticates an {@linkcode AdbDaemonConnection} using an {@linkcode AdbDaemonAuthProcessor}.
  */
 export async function adbDaemonAuthenticate({
     serial,

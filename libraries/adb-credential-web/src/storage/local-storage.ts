@@ -1,4 +1,5 @@
-import { decodeBase64, decodeUtf8, encodeBase64 } from "@yume-chan/adb";
+import { decodeBase64, encodeBase64 } from "@yume-chan/adb";
+import { decodeUtf8 } from "@yume-chan/struct";
 
 import type { TangoKey, TangoKeyStorage } from "./type.js";
 

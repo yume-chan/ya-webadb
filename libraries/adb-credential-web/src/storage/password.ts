@@ -1,8 +1,9 @@
 import type { MaybeError } from "@yume-chan/adb";
-import { encodeUtf8, toLocalUint8Array } from "@yume-chan/adb";
+import { toLocalUint8Array } from "@yume-chan/adb";
 import type { MaybePromiseLike } from "@yume-chan/async";
 import {
     buffer,
+    encodeUtf8,
     struct,
     u16,
     u32,

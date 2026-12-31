@@ -1,7 +1,7 @@
 import type { MaybePromiseLike } from "@yume-chan/async";
 import type { Consumable, ReadableWritablePair } from "@yume-chan/stream-extra";
 
-import type { Adb, AdbTransport } from "../adb.js";
+import type { Adb, AdbTransport, Closeable } from "../adb.js";
 import { AdbBanner } from "../banner.js";
 import { AdbDeviceFeatures, AdbFeature } from "../features.js";
 
@@ -11,10 +11,10 @@ import type { AdbPacketData, AdbPacketInit } from "./packet.js";
 export const ADB_DAEMON_VERSION_OMIT_CHECKSUM = 0x01000001;
 export const ADB_DAEMON_DEFAULT_INITIAL_PAYLOAD_SIZE = 32 * 1024 * 1024;
 
-export type AdbDaemonConnection = ReadableWritablePair<
-    AdbPacketData,
-    Consumable<AdbPacketInit>
->;
+export interface AdbDaemonConnection
+    extends
+        ReadableWritablePair<AdbPacketData, Consumable<AdbPacketInit>>,
+        Closeable {}
 
 export interface AdbDaemonTransportInit {
     serial: string;
@@ -39,8 +39,9 @@ export interface AdbDaemonTransportInit {
     initialDelayedAckBytes?: number | undefined;
 
     /**
-     * Whether to keep the `connection` open (don't call `writable.close` and `readable.cancel`)
-     * when `AdbDaemonTransport.close` is called.
+     * Whether to keep {@linkcode connection} open
+     * (don't call {@linkcode AdbDaemonConnection.close()})
+     * when {@linkcode AdbDaemonTransport.close()} is called.
      *
      * @default false
      */

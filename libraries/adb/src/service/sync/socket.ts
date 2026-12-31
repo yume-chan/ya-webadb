@@ -12,10 +12,10 @@ import {
     tryCancel,
 } from "@yume-chan/stream-extra";
 import type { AsyncExactReadable, StructDeserializer } from "@yume-chan/struct";
-import { decodeUtf8, string, struct, u32 } from "@yume-chan/struct";
+import { decodeUtf8, encodeUtf8, string, struct, u32 } from "@yume-chan/struct";
 
 import type { Adb } from "../../adb.js";
-import { AutoResetEvent, encodeUtf8, unreachable } from "../../utils/index.js";
+import { AutoResetEvent, unreachable } from "../../utils/index.js";
 
 import { ResponseId } from "./id/index.js";
 

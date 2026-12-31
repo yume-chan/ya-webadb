@@ -13,13 +13,7 @@ import { homedir, hostname, userInfo } from "node:os";
 import { delimiter, resolve } from "node:path";
 
 import type { MaybeError } from "@yume-chan/adb";
-import {
-    adbGeneratePublicKey,
-    decodeBase64,
-    decodeUtf8,
-    encodeBase64,
-    rsaParsePrivateKey,
-} from "@yume-chan/adb";
+import { adbGeneratePublicKey, rsaParsePrivateKey } from "@yume-chan/adb";
 import type { TangoKey, TangoKeyStorage } from "@yume-chan/adb-credential-web";
 
 const KeyErrorBrand = Symbol.for("KeyError.brand");
@@ -65,6 +59,12 @@ class VendorKeyError extends KeyError {
     }
 }
 
+function toBase64String(data: Uint8Array) {
+    return Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString(
+        "base64",
+    );
+}
+
 export class TangoNodeJsStorage implements TangoKeyStorage {
     static readonly KeyError = KeyError;
     static readonly InvalidKeyError = InvalidKeyError;
@@ -93,7 +93,7 @@ export class TangoNodeJsStorage implements TangoKeyStorage {
         // Create PEM in Strict format
         // https://datatracker.ietf.org/doc/html/rfc7468
         let pem = "-----BEGIN PRIVATE KEY-----\n";
-        const base64 = decodeUtf8(encodeBase64(privateKey));
+        const base64 = toBase64String(privateKey);
         for (let i = 0; i < base64.length; i += 64) {
             pem += base64.substring(i, i + 64) + "\n";
         }
@@ -105,7 +105,7 @@ export class TangoNodeJsStorage implements TangoKeyStorage {
         const publicKey = adbGeneratePublicKey(rsaParsePrivateKey(privateKey));
         await writeFile(
             userKeyPath + ".pub",
-            decodeUtf8(encodeBase64(publicKey)) + " " + name + "\n",
+            toBase64String(publicKey) + " " + name + "\n",
             { encoding: "utf8", mode: 0o644 },
         );
     }
@@ -113,12 +113,13 @@ export class TangoNodeJsStorage implements TangoKeyStorage {
     async #readPrivateKey(path: string) {
         try {
             const pem = await readFile(path, "utf8");
-            return decodeBase64(
+            return Buffer.from(
                 pem
                     // Parse PEM in Lax format (allows spaces/line breaks everywhere)
                     // https://datatracker.ietf.org/doc/html/rfc7468
                     .replaceAll(/-----(BEGIN|END)( RSA)? PRIVATE KEY-----/g, "")
                     .replaceAll(/\x20|\t|\r|\n|\v|\f/g, ""),
+                "base64",
             );
         } catch (e) {
             throw new InvalidKeyError(path, { cause: e });

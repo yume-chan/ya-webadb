@@ -275,8 +275,6 @@ export class PackageManager {
     }
 
     static parsePackageListItem(line: string): PackageManager.PackageInfo {
-        line = line.substring(PackageManager.PackageListItemPrefix.length);
-
         let packageName: string;
         let sourceDir: string | undefined;
         let versionCode: number | undefined;

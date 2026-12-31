@@ -1,4 +1,4 @@
-import { noop, PromiseResolver } from "@yume-chan/async";
+import { PromiseResolver } from "@yume-chan/async";
 import type { Disposable } from "@yume-chan/event";
 import type {
     PushReadableStreamController,
@@ -10,6 +10,7 @@ import { MaybeConsumable, PushReadableStream } from "@yume-chan/stream-extra";
 import { EmptyUint8Array } from "@yume-chan/struct";
 
 import type { Adb } from "../adb.js";
+import { AsyncAutoClosable } from "../utils/index.js";
 
 import { AdbCommand } from "./packet.js";
 
@@ -64,12 +65,23 @@ export class AdbDaemonSocketController
     #writableController!: WritableStreamDefaultController;
     readonly writable: WritableStream<MaybeConsumable<Uint8Array>>;
 
-    #closed = false;
-
-    readonly #closedPromise = new PromiseResolver<undefined>();
+    readonly #closed = new PromiseResolver<undefined>();
     get closed() {
-        return this.#closedPromise.promise;
+        return this.#closed.promise;
     }
+
+    readonly #closer = new AsyncAutoClosable(async () => {
+        this.#closeWritable();
+
+        await this.#dispatcher.sendPacket(
+            AdbCommand.Close,
+            this.localId,
+            this.remoteId,
+            EmptyUint8Array,
+        );
+
+        await this.#closed.promise;
+    });
 
     readonly #socket: AdbDaemonSocket;
     get socket() {
@@ -94,15 +106,17 @@ export class AdbDaemonSocketController
         this.localCreated = options.localCreated;
         this.service = options.service;
 
-        this.#readable = new PushReadableStream((controller) => {
-            this.#readableController = controller;
-
-            controller.abortSignal.addEventListener(
-                "abort",
-                () => void this.close().catch(noop),
-                { once: true },
-            );
-        });
+        this.#readable = new PushReadableStream(
+            (controller) => {
+                this.#readableController = controller;
+            },
+            options.highWaterMark === undefined
+                ? undefined
+                : {
+                      highWaterMark: options.highWaterMark,
+                      size: (chunk) => chunk.byteLength,
+                  },
+        );
 
         this.writable = new MaybeConsumable.WritableStream<Uint8Array>({
             start: (controller) => {
@@ -131,15 +145,36 @@ export class AdbDaemonSocketController
         this.#availableWriteBytes = options.availableWriteBytes;
     }
 
+    #throwIfClosed() {
+        if (this.#closer.closing || this.#closed.state !== "running") {
+            throw new Error("Socket closed");
+        }
+    }
+
+    #closeWritable() {
+        if (this.#availableWriteBytesChanged) {
+            this.#availableWriteBytesChanged.reject(new Error("Socket closed"));
+            this.#availableWriteBytesChanged = undefined;
+        }
+
+        this.#writableController.error(new Error("Socket closed"));
+    }
+
     async #writeChunk(data: Uint8Array) {
+        this.#throwIfClosed();
+
         const length = data.length;
         while (this.#availableWriteBytes < length) {
+            this.#throwIfClosed();
+
             // Only one lock is required because Web Streams API guarantees
             // that `write` is not reentrant.
             const resolver = new PromiseResolver<void>();
             this.#availableWriteBytesChanged = resolver;
             await resolver.promise;
         }
+
+        this.#throwIfClosed();
 
         if (this.#availableWriteBytes === Infinity) {
             this.#availableWriteBytes = -1;
@@ -156,7 +191,7 @@ export class AdbDaemonSocketController
     }
 
     async enqueue(data: Uint8Array) {
-        if (this.#closed) {
+        if (this.#closer.closing || this.#closed.state !== "running") {
             return;
         }
         await this.#readableController.enqueue(data);
@@ -167,34 +202,18 @@ export class AdbDaemonSocketController
         this.#availableWriteBytesChanged?.resolve();
     }
 
-    async close(): Promise<void> {
-        if (this.#closed) {
-            return;
-        }
-        this.#closed = true;
-
-        if (this.#availableWriteBytesChanged) {
-            this.#availableWriteBytesChanged.reject(new Error("Socket closed"));
-            this.#availableWriteBytesChanged = undefined;
-        }
-
-        try {
-            this.#writableController.error(new Error("Socket closed"));
-        } catch {
-            // ignore
-        }
-
-        await this.#dispatcher.sendPacket(
-            AdbCommand.Close,
-            this.localId,
-            this.remoteId,
-            EmptyUint8Array,
-        );
+    close() {
+        return this.#closer.close();
     }
 
     dispose() {
+        if (this.#closed.state !== "running") {
+            return;
+        }
+
+        this.#closeWritable();
         this.#readableController.close();
-        this.#closedPromise.resolve(undefined);
+        this.#closed.resolve(undefined);
     }
 }
 
