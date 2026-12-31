@@ -5,6 +5,7 @@ import type {
     QueuingStrategy,
     ReadableStream,
     ReadableStreamDefaultController,
+    WritableStreamDefaultController,
     WritableStreamDefaultWriter,
 } from "./global/index.js";
 import { WritableStream } from "./global/index.js";
@@ -13,25 +14,30 @@ import { WrapReadableStream } from "./wrap-readable.js";
 
 export interface DuplexStreamFactoryOptions {
     /**
-     * Callback when any `ReadableStream` is cancelled (the user doesn't need any more data),
-     * or `WritableStream` is ended (the user won't produce any more data),
-     * or `DuplexStreamFactory#close` is called.
+     * Callback that is invoked when the local end requests to close the duplex stream first.
      *
-     * Usually you want to let the other peer know that the duplex stream should be closed.
+     * This happens when either:
+     * * any `ReadableStream` is cancelled (local end doesn't need any more data),
+     * * any `WritableStream` is ended (local end won't produce any more data),
+     * * or {@link DuplexStreamFactory.close()} is called.
      *
-     * `dispose` will automatically be called after `close` completes,
-     * but if you want to wait another peer for a close confirmation and call
-     * `DuplexStreamFactory#dispose` yourself, you can return `false`
-     * (or a `Promise` that resolves to `false`) to disable the automatic call.
+     * Data can still be written to `WritableStream`s during the execution of this callback,
+     * for writing signal packets to the remote end about the closure.
+     * All `WritableStream`s will enter error state after this callback completes.
+     *
+     * {@link DuplexStreamFactory.dispose()} will be called automatically when this callback completes.
+     * If the duplex stream can be left in a half-closed state (the remote end can still send data),
+     * return `false` (or a `Promise` that resolves to `false`) to prevent automatic disposal.
      */
     close?: (() => MaybePromiseLike<boolean | void>) | undefined;
 
     /**
-     * Callback when any `ReadableStream` is closed (the other peer doesn't produce any more data),
-     * or `WritableStream` is aborted (the other peer can't receive any more data),
-     * or `DuplexStreamFactory#abort` is called.
+     * Callback that is invoked when the duplex
      *
-     * Usually indicates the other peer has closed the duplex stream. You can clean up
+     * This happens when either:
+     * * any `ReadableStream` is closed (the remote end won't produce any more data),
+     *
+     * Usually indicates the remote end has closed the duplex stream. You can clean up
      * any resources you have allocated now.
      */
     dispose?: (() => void | Promise<void>) | undefined;
@@ -46,6 +52,7 @@ export interface DuplexStreamFactoryOptions {
 export class DuplexStreamFactory<R, W> {
     #readableControllers: ReadableStreamDefaultController<R>[] = [];
     #writers: WritableStreamDefaultWriter<W>[] = [];
+    #writableControllers: WritableStreamDefaultController[] = [];
 
     #writableClosed = false;
     get writableClosed() {
@@ -74,11 +81,11 @@ export class DuplexStreamFactory<R, W> {
                     return readable;
                 },
                 cancel: async () => {
-                    // cancel means the local peer wants to close the connection.
+                    // `cancel` means the local peer wants to close the connection.
                     await this.close();
                 },
                 close: async () => {
-                    // stream end means the remote peer closed the connection first.
+                    // `close` means the remote peer closed the connection first.
                     await this.dispose();
                 },
             },
@@ -86,13 +93,16 @@ export class DuplexStreamFactory<R, W> {
         );
     }
 
-    createWritable(stream: WritableStream<W>): WritableStream<W> {
+    wrapWritable(stream: WritableStream<W>): WritableStream<W> {
         const writer = stream.getWriter();
         this.#writers.push(writer);
 
         // `WritableStream` has no way to tell if the remote peer has closed the connection.
         // So it only triggers `close`.
         return new WritableStream<W>({
+            start: (controller) => {
+                this.#writableControllers.push(controller);
+            },
             write: async (chunk) => {
                 await writer.write(chunk);
             },
@@ -117,12 +127,20 @@ export class DuplexStreamFactory<R, W> {
         // Call `close` first, so it can still write data to `WritableStream`s.
         if ((await this.#options.close?.()) !== false) {
             // `close` can return `false` to disable automatic `dispose`.
+            // (allow the duplex stream to be in half-closed state)
             await this.dispose();
         }
 
+        // Disallow future writes on all wrapped `WritableStream`s.
         for (const writer of this.#writers) {
             // NOOP: the writer is already closed
             writer.close().catch(noop);
+        }
+
+        // Also trigger errors on all writable controllers to update their states
+        for (const controller of this.#writableControllers) {
+            // Won't throw if stream is already closed or errored
+            controller.error(new Error("Stream closed"));
         }
     }
 

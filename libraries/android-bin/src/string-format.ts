@@ -152,6 +152,18 @@ export const p = {
             return value.map((item) => format.stringify(item)).join("");
         },
     }),
+    /**
+     * Creates a sequence format that chains multiple formats together.
+     * Each part of the sequence can be either unnamed or named.
+     *
+     * When parsing, named parts are stored in the resulting object, unnamed parts are discarded.
+     *
+     * When stringifying, named parts are retrieved from the input object,
+     * Unnamed parts are stringified with the value of `undefined`.
+     *
+     * @param args The sequence of formats or named formats that make up the sequence.
+     * @returns A format that parses and stringifies the sequence according to the specified parts.
+     */
     sequence: <
         const T extends readonly (
             Format<unknown> | { name: string; format: Format<unknown> }
@@ -177,6 +189,8 @@ export const p = {
                     result += part.format.stringify(
                         value[part.name as keyof typeof value],
                     );
+                } else {
+                    result += part.stringify(undefined);
                 }
             }
             return result;

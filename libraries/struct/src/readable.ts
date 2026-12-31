@@ -40,8 +40,18 @@ export class Uint8ArrayExactReadable implements ExactReadable {
         return this.#position;
     }
 
-    constructor(data: Uint8Array) {
-        this.#data = data;
+    constructor(data: Uint8Array);
+    constructor(data: ArrayBufferLike, byteOffset?: number, length?: number);
+    constructor(
+        data: Uint8Array | ArrayBufferLike,
+        byteOffset?: number,
+        length?: number,
+    ) {
+        if (data instanceof Uint8Array) {
+            this.#data = data;
+        } else {
+            this.#data = new Uint8Array(data, byteOffset, length);
+        }
         this.#position = 0;
     }
 

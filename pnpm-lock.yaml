@@ -183,6 +183,9 @@ importers:
       '@yume-chan/adb':
         specifier: workspace:*
         version: link:../adb
+      '@yume-chan/async':
+        specifier: ^4.2.2
+        version: 4.2.2
       '@yume-chan/event':
         specifier: workspace:*
         version: link:../event

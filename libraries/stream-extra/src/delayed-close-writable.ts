@@ -2,12 +2,18 @@ import { suppressUnhandledRejection } from "@yume-chan/async";
 
 import { WritableStream } from "./global/index.js";
 
+/**
+ * A WritableStream wrapper that delays closing until a given promise is settled.
+ */
 export class DelayedCloseWritableStream<T> extends WritableStream<T> {
     constructor(stream: WritableStream<T>, promise: Promise<unknown>) {
         const writer = stream.getWriter();
         suppressUnhandledRejection(promise);
 
         super({
+            start(controller) {
+                promise.catch((e) => controller.error(e));
+            },
             async write(chunk) {
                 try {
                     await writer.write(chunk);

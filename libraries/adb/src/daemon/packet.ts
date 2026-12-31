@@ -36,7 +36,7 @@ export const AdbPacket = extend(AdbPacketHeader, {
 export type AdbPacket = StructValue<typeof AdbPacket>;
 
 /**
- * `AdbPacketData` contains all the useful fields of `AdbPacket`.
+ * `AdbPacketData` contains all the meaningful fields of `AdbPacket`.
  *
  * `AdvDaemonConnection#connect` will return a `ReadableStream<AdbPacketData>`,
  * allow each connection to encode `AdbPacket` in different methods.
